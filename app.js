@@ -395,6 +395,9 @@
     </select>`;
   }
 
+  const BRAND = `<div class="brand"><img src="icon-64.png?v=12" alt="" width="30" height="30"><span>BiS Tracker</span><small>WoW: Forever</small></div>`;
+  const FAN_NOTE = '<br><span class="fan">Fan-made, not affiliated with Blizzard Entertainment.</span>';
+
   function renderHeader(p) {
     return `
     <header class="topbar frame">
@@ -710,9 +713,10 @@
       : cloud.status === 'syncing' ? `<p class="muted">${esc(cloud.msg)}</p>` : '';
     const point = (icon, title, text) => `<div class="lpoint"><img src="${ICON(icon)}" alt=""><div><b>${title}</b><span>${text}</span></div></div>`;
     return `<section class="frame landing">
-      <div class="lclasses">${Object.keys(CLASSES).map(k => `<img src="${ICON('classicon_' + k, 'medium')}" alt="" title="${esc(CLASSES[k].name)}">`).join('')}</div>
+      <img class="llogo" src="icon-192.png?v=12" alt="" width="96" height="96">
       <h1>BiS Tracker</h1>
       <p class="ltag">Pre-raid Best-in-Slot for WoW: Forever, for you and your guild</p>
+      <div class="lclasses">${Object.keys(CLASSES).map(k => `<img src="${ICON('classicon_' + k, 'medium')}" alt="" title="${esc(CLASSES[k].name)}">`).join('')}</div>
       ${invite}
       <div class="lpoints">
         ${point('inv_helmet_62', 'Your BiS list', 'Every class and spec, from the Wowhead guides. Tick what you have and see what to chase next.')}
@@ -979,7 +983,7 @@
     syncCur();
     const active = document.activeElement;
     const keepBind = active && active.dataset && active.dataset.bind;
-    const foot = `<footer class="foot">Data: <a href="${GUIDES_URL}" target="_blank" rel="noopener">Wowhead class guides (WoW: Forever)</a> · Tooltips by Wowhead</footer>`;
+    const foot = `<footer class="foot">Data: <a href="${GUIDES_URL}" target="_blank" rel="noopener">Wowhead class guides (WoW: Forever)</a> · Tooltips by Wowhead${FAN_NOTE}</footer>`;
     // Until we know who you are and what you have. Characters saved on this computer by a signed-in account show right away.
     const knownHere = !!(C && L.owner);
     if (cloudReady && ((cloud.loading && !knownHere) || (cloud.user && !cloud.charsLoaded && !C))) {
@@ -993,7 +997,7 @@
     }
     if (!C) {
       document.title = 'BiS Tracker · WoW: Forever';
-      app.innerHTML = renderFirstChar() + foot;
+      app.innerHTML = BRAND + renderFirstChar() + foot;
       return;
     }
     const infos = allSlotInfo();
@@ -1007,10 +1011,11 @@
     else body = renderSettings();
     document.title = `${C.name} · BiS Tracker · WoW: Forever`;
     app.innerHTML = `
+      ${BRAND}
       ${renderHeader(p)}
       ${renderTabs(p)}
       <main class="frame view" role="tabpanel">${body}</main>
-      <footer class="foot">Data: <a href="${esc((SPECS[specKey(C)] || {}).guide || GUIDES_URL)}" target="_blank" rel="noopener">Wowhead · ${esc(specLabel(C.cls, C.spec))} ${esc(CLASSES[C.cls].name)} BiS (WoW: Forever)</a> · Tooltips by Wowhead</footer>`;
+      <footer class="foot">Data: <a href="${esc((SPECS[specKey(C)] || {}).guide || GUIDES_URL)}" target="_blank" rel="noopener">Wowhead · ${esc(specLabel(C.cls, C.spec))} ${esc(CLASSES[C.cls].name)} BiS (WoW: Forever)</a> · Tooltips by Wowhead${FAN_NOTE}</footer>`;
     if (keepBind) {
       const el = app.querySelector(`[data-bind="${keepBind}"]`);
       if (el) el.focus();
