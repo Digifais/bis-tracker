@@ -521,3 +521,11 @@ footer.foot a { color: #b8a77e; }
 .rules-line { display: inline-block; margin-top: 4px; font: 500 13.5px 'Alegreya SC', serif; color: #c9b98f; }
 .rules-line a, .rules-link { color: var(--gold); }
 .frame-title small .rules-link { text-decoration: none; border-bottom: 1px dotted rgba(255, 209, 0, .5); }
+
+/* ---------- Google sign-in button ---------- */
+.gbtn { padding: 7px 16px; font-size: 15px; }
+.gbtn .g {
+  display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%;
+  background: #fff; color: #4285f4; font: 700 15px/1 Arial, sans-serif; text-shadow: none;
+  box-shadow: 0 0 0 1px #000;
+}

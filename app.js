@@ -2,8 +2,7 @@
 'use strict';
 (() => {
   const LS_KEY = 'spbis.state.v1';
-  const LS_SYNC = 'spbis.sync.v1';
-  const GIST_FILE = 'shadow-priest-bis-tracker.json';
+  const LS_OLD_SYNC = 'spbis.sync.v1'; // old GitHub-token sync, removed
   const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   const RAID_LENGTH_MS = 3.5 * 3600e3;
   const ICON = (name, size = 'large') => `https://wow.zamimg.com/images/wow/icons/${size}/${name}.jpg`;
@@ -472,15 +471,22 @@
     </section>`;
   }
 
-  /* ================= settings & sync ================= */
-  let SY = null;
-  try { SY = JSON.parse(localStorage.getItem(LS_SYNC)); } catch { SY = null; }
-  const syncUI = { status: SY && SY.gistId ? 'idle' : 'off', msg: SY && SY.gistId ? 'Connected' : 'This browser only', at: null };
+  /* ================= cloud sync (Firebase: Google sign-in + Firestore) ================= */
+  const FB_VER = '13.4.0';
+  const FB_URL = m => `https://www.gstatic.com/firebasejs/${FB_VER}/firebase-${m}.js`;
+  const cloudReady = typeof FIREBASE_CONFIG === 'object' && !!FIREBASE_CONFIG && !!FIREBASE_CONFIG.apiKey;
+  const syncUI = { status: 'off', msg: cloudReady ? 'Connecting…' : 'Cloud sync is not set up yet.', at: null, user: null, loading: cloudReady };
+  let fb = null;          // { auth, db, authM, fsM }
+  let unsub = null;       // Firestore listener
+  let firstSnapshot = true;
+  let pushTimer = null, pushing = false, again = false;
 
   function syncPillInner() {
-    const label = {
-      off: 'Local only', idle: 'Cloud sync', ok: 'Synced', syncing: 'Syncing…', pending: 'Saving…', error: 'Sync error',
-    }[syncUI.status] || 'Sync';
+    let label;
+    if (!cloudReady) label = 'This browser only';
+    else if (syncUI.loading) label = 'Connecting…';
+    else if (!syncUI.user) label = 'Sign in to sync';
+    else label = { ok: 'Synced', syncing: 'Syncing…', pending: 'Saving…', error: 'Sync error', off: 'Synced' }[syncUI.status] || 'Synced';
     return `<span class="dot"></span>${label}`;
   }
   function setSync(status, msg) {
@@ -489,144 +495,147 @@
     const box = document.getElementById('syncBox');
     if (box) box.innerHTML = syncBoxInner();
   }
-  function saveSync() { if (SY) localStorage.setItem(LS_SYNC, JSON.stringify(SY)); else localStorage.removeItem(LS_SYNC); }
+  function authErr(e) {
+    const c = (e && e.code) || '';
+    if (c === 'auth/unauthorized-domain') return 'Firebase does not allow this website yet. Add it under Authentication → Settings → Authorized domains.';
+    if (c === 'auth/operation-not-allowed' || c === 'auth/configuration-not-found') return 'Google sign-in is not turned on in Firebase yet (Authentication → Sign-in method → Google).';
+    if (c === 'auth/popup-blocked') return 'Your browser blocked the sign-in pop-up. Allow pop-ups for this site and try again.';
+    if (c === 'auth/network-request-failed') return 'No connection to Google. Check your internet and try again.';
+    return 'Sign-in failed: ' + ((e && e.message) || e);
+  }
+  function fsErr(e) {
+    const c = (e && e.code) || '';
+    if (c === 'permission-denied') return 'The database refused access. Check that the Firestore rules are published.';
+    if (c === 'unavailable') return 'Offline. Your changes are saved here and sync when you are back online.';
+    return 'Sync problem: ' + ((e && e.message) || e);
+  }
 
-  async function gh(path, opts = {}, keepalive = false) {
-    const res = await fetch('https://api.github.com' + path, {
-      ...opts, keepalive,
-      headers: {
-        Accept: 'application/vnd.github+json',
-        Authorization: 'Bearer ' + SY.token,
-        ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
-      },
-    });
-    if (!res.ok) {
-      const t = await res.text().catch(() => '');
-      const err = new Error(`${res.status} ${t.slice(0, 140)}`);
-      err.status = res.status;
-      throw err;
+  async function loadFirebase() {
+    if (fb) return fb;
+    const [appM, authM, fsM] = await Promise.all([import(FB_URL('app')), import(FB_URL('auth')), import(FB_URL('firestore'))]);
+    const app = appM.initializeApp(FIREBASE_CONFIG);
+    fb = { auth: authM.getAuth(app), db: fsM.getFirestore(app), authM, fsM };
+    return fb;
+  }
+  const userDoc = uid => fb.fsM.doc(fb.db, 'users', uid);
+
+  async function initCloud() {
+    if (!cloudReady) return;
+    try {
+      await loadFirebase();
+      fb.authM.onAuthStateChanged(fb.auth, user => {
+        syncUI.loading = false;
+        if (unsub) { unsub(); unsub = null; }
+        syncUI.user = user ? { uid: user.uid, name: user.displayName || 'you' } : null;
+        if (user) {
+          firstSnapshot = true;
+          setSync('syncing', 'Loading your progress…');
+          listen(user.uid);
+        } else {
+          setSync('off', 'Not signed in on this computer.');
+        }
+        render();
+      });
+    } catch (e) {
+      syncUI.loading = false;
+      setSync('error', 'Could not load Google sign-in: ' + ((e && e.message) || e));
     }
-    return res.status === 204 ? null : res.json();
-  }
-  function errMsg(e) {
-    if (e.status === 401) return 'GitHub rejected the token (401). Create a new one with the "gist" scope.';
-    if (e.status === 403) return 'GitHub refused (403). Check the token has the "gist" scope, or you hit the rate limit.';
-    if (e.status === 404) return 'Gist not found (404). Disconnect and connect again.';
-    return 'Could not reach GitHub: ' + (e.message || e);
-  }
-  async function readGist(id) {
-    const g = await gh('/gists/' + id);
-    const f = g.files && g.files[GIST_FILE];
-    if (!f) return null;
-    let c = f.content;
-    if (f.truncated) c = await (await fetch(f.raw_url)).text();
-    return JSON.parse(c);
   }
 
-  let pushTimer = null, pushing = false, again = false;
-  function queuePush() {
-    if (!SY || !SY.gistId) return;
-    clearTimeout(pushTimer);
-    setSync('pending', 'Unsaved changes…');
-    pushTimer = setTimeout(push, 1200);
+  function applyRemote(d, msg) {
+    try {
+      S = migrate(JSON.parse(d.data));
+      persist(); render();
+      setSync('ok', msg);
+    } catch { setSync('error', 'The saved cloud progress could not be read.'); }
   }
-  async function push(keepalive = false) {
-    if (!SY || !SY.gistId) return;
+
+  function listen(uid) {
+    unsub = fb.fsM.onSnapshot(userDoc(uid), snap => {
+      if (snap.metadata.hasPendingWrites) return; // echo of our own save
+      const d = snap.exists() ? snap.data() : null;
+      const wasFirst = firstSnapshot;
+      firstSnapshot = false;
+      if (!d || typeof d.data !== 'string') { // nothing in the cloud yet: upload this computer's progress
+        if (!S.updatedAt) { S.updatedAt = Date.now(); persist(); }
+        push();
+        return;
+      }
+      const remoteAt = Number(d.updatedAt) || 0;
+      if (remoteAt > S.updatedAt) {
+        applyRemote(d, wasFirst ? 'Loaded your progress from the cloud.' : 'Updated from your other computer.');
+      } else if (remoteAt < S.updatedAt) {
+        const useRemote = wasFirst && confirm(
+          `You already have saved progress in the cloud (last saved ${new Date(remoteAt).toLocaleString()}).\n\n` +
+          'OK = load that progress on this computer (recommended)\nCancel = replace it with this computer\'s progress');
+        if (useRemote) applyRemote(d, 'Loaded your progress from the cloud.');
+        else push();
+      } else {
+        setSync('ok', 'Up to date.');
+      }
+    }, e => setSync('error', fsErr(e)));
+  }
+
+  function queuePush() {
+    if (!syncUI.user) return;
+    clearTimeout(pushTimer);
+    setSync('pending', 'Saving…');
+    pushTimer = setTimeout(push, 800);
+  }
+  async function push() {
+    if (!syncUI.user || !fb) return;
     clearTimeout(pushTimer); pushTimer = null;
     if (pushing) { again = true; return; }
     pushing = true;
-    setSync('syncing', 'Saving to GitHub…');
+    setSync('syncing', 'Saving…');
     try {
-      await gh('/gists/' + SY.gistId, { method: 'PATCH', body: JSON.stringify({ files: { [GIST_FILE]: { content: JSON.stringify(S) } } }) }, keepalive);
-      setSync('ok', 'Saved to GitHub');
+      await fb.fsM.setDoc(userDoc(syncUI.user.uid), {
+        v: 1, updatedAt: S.updatedAt, data: JSON.stringify(S), savedAt: fb.fsM.serverTimestamp(),
+      });
+      setSync('ok', 'Saved to the cloud.');
     } catch (e) {
-      setSync('error', errMsg(e));
+      setSync('error', fsErr(e));
     } finally {
       pushing = false;
       if (again) { again = false; push(); }
     }
   }
-  let lastPull = 0;
-  async function pull(force = false) {
-    if (!SY || !SY.gistId || pushTimer || pushing) return;
-    if (!force && Date.now() - lastPull < 15000) return;
-    lastPull = Date.now();
-    setSync('syncing', 'Checking GitHub…');
+
+  async function signIn() {
     try {
-      const remote = await readGist(SY.gistId);
-      if (remote && Number(remote.updatedAt) > S.updatedAt) {
-        S = migrate(remote); persist(); render();
-        setSync('ok', 'Loaded your latest progress from GitHub');
-      } else if (remote && Number(remote.updatedAt) < S.updatedAt) {
-        await push();
-      } else {
-        setSync('ok', 'Up to date');
-      }
-    } catch (e) { setSync('error', errMsg(e)); }
-  }
-  async function connect(token) {
-    token = String(token || '').trim();
-    if (!token) return;
-    SY = { token };
-    setSync('syncing', 'Connecting to GitHub…');
-    try {
-      const me = await gh('/user');
-      SY.login = me.login;
-      let gist = null;
-      for (let page = 1; page <= 5 && !gist; page++) {
-        const list = await gh(`/gists?per_page=100&page=${page}`);
-        gist = list.find(g => g.files && g.files[GIST_FILE]) || null;
-        if (list.length < 100) break;
-      }
-      if (gist) {
-        SY.gistId = gist.id; SY.gistUrl = gist.html_url; saveSync();
-        const remote = await readGist(gist.id);
-        if (remote) {
-          let useRemote = true;
-          if (S.updatedAt > Number(remote.updatedAt)) {
-            useRemote = confirm(`Found saved progress on GitHub from ${new Date(Number(remote.updatedAt)).toLocaleString()}.\n\nOK = load that progress on this computer (recommended)\nCancel = replace it with this computer's progress`);
-          }
-          if (useRemote) { S = migrate(remote); persist(); } else { await push(); }
-        }
-      } else {
-        if (!S.updatedAt) { S.updatedAt = Date.now(); persist(); }
-        const g = await gh('/gists', { method: 'POST', body: JSON.stringify({ description: 'Shadow Priest BiS Tracker: saved progress (WoW: Forever)', public: false, files: { [GIST_FILE]: { content: JSON.stringify(S) } } }) });
-        SY.gistId = g.id; SY.gistUrl = g.html_url; saveSync();
-      }
-      lastPull = Date.now();
-      syncUI.status = 'ok'; syncUI.msg = 'Connected. Your progress now follows you to every computer.';
-      render();
+      if (!fb) await loadFirebase();
+      const provider = new fb.authM.GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' }); // always let you pick which Google account
+      setSync('syncing', 'Waiting for Google sign-in…');
+      await fb.authM.signInWithPopup(fb.auth, provider);
     } catch (e) {
-      SY = null; saveSync();
-      syncUI.status = 'off'; syncUI.msg = errMsg(e);
-      render();
+      const c = (e && e.code) || '';
+      if (c === 'auth/popup-closed-by-user' || c === 'auth/cancelled-popup-request') setSync('off', 'Sign-in cancelled.');
+      else setSync('error', authErr(e));
     }
   }
-  function disconnect() {
-    if (!confirm('Disconnect cloud sync on this computer? Your progress stays here and in the gist on GitHub.')) return;
-    SY = null; saveSync(); syncUI.status = 'off'; syncUI.msg = 'This browser only'; render();
+  async function signOutCloud() {
+    if (!fb || !confirm('Sign out on this computer? Your progress stays saved here and in the cloud.')) return;
+    if (pushTimer) await push();
+    await fb.authM.signOut(fb.auth);
   }
 
   function syncBoxInner() {
     const time = syncUI.at ? ` · ${syncUI.at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
-    if (SY && SY.gistId) {
-      return `<div class="syncstate ${syncUI.status}">● ${esc(syncUI.msg)}${time}</div>
-        <p>Connected as <b>${esc(SY.login || 'GitHub user')}</b>. Progress is saved to a
-        <a href="${esc(SY.gistUrl || 'https://gist.github.com/')}" target="_blank" rel="noopener">secret gist</a> and loads automatically on your other computers.</p>
-        <div class="row"><button class="btn" data-act="syncnow">Sync now</button><button class="btn dark" data-act="disconnect">Disconnect</button></div>`;
+    if (!cloudReady) {
+      return `<div class="syncstate">${esc(syncUI.msg)}</div>
+        <p>Progress is saved in this browser. Use the backup code below to move it by hand.</p>`;
     }
-    return `<div class="syncstate ${syncUI.status === 'off' && syncUI.msg !== 'This browser only' ? 'error' : ''}">${esc(syncUI.msg)}</div>
-      <p>Your progress is saved in this browser. To share it between computers, connect a free GitHub token. Your progress is then stored in a secret gist on your own GitHub account.</p>
-      <ol>
-        <li><a href="https://github.com/settings/tokens/new?scopes=gist&description=Shadow%20Priest%20BiS%20Tracker" target="_blank" rel="noopener">Create a token on GitHub</a>: only the <b>gist</b> box needs to be ticked. Pick "No expiration" if you don't want to redo this.</li>
-        <li>Paste it below and press Connect.</li>
-        <li>Do the same once on each computer (you can reuse the same token).</li>
-      </ol>
-      <form class="row" data-form="connect">
-        <input type="password" name="token" placeholder="ghp_… or github_pat_…" autocomplete="off" required aria-label="GitHub token">
-        <button class="btn" type="submit">Connect</button>
-      </form>
-      <p class="fineprint">The token stays in this browser only. It is never part of the website or the gist.</p>`;
+    if (syncUI.loading) return `<div class="syncstate">Connecting…</div>`;
+    if (syncUI.user) {
+      return `<div class="syncstate ${syncUI.status}">● ${esc(syncUI.msg)}${time}</div>
+        <p>Signed in as <b>${esc(syncUI.user.name)}</b>. Every change is saved to the cloud straight away and shows up on your other computers, even while both are open.</p>
+        <div class="row"><button class="btn" data-act="syncnow">Sync now</button><button class="btn dark" data-act="signout">Sign out</button></div>`;
+    }
+    return `${syncUI.status === 'error' ? `<div class="syncstate error">${esc(syncUI.msg)}</div>` : ''}
+      <p>Sign in with Google on every computer you play on and your progress follows you. Nothing to copy or paste, and only you can see your data.</p>
+      <div class="row"><button class="btn gbtn" data-act="signin"><span class="g">G</span> Sign in with Google</button></div>
+      <p class="fineprint">Google asks which account to use. Pick the same one on every computer.</p>`;
   }
 
   function rulesCard() {
@@ -659,7 +668,7 @@
           <label for="raidTime">Time</label><input id="raidTime" type="time" data-bind="raidTime" value="${esc(S.raid.time)}">
         </div>
         <div class="frame-title" style="margin-top:18px">Backup<small>Copy your progress by hand</small></div>
-        <p>Copy this code and paste it on another computer under Import. No GitHub account needed.</p>
+        <p>Copy this code and paste it on another computer under Import. Works without signing in.</p>
         <textarea readonly id="exportCode" aria-label="Export code">${esc(exportCode())}</textarea>
         <div class="row" style="margin-top:8px"><button class="btn dark" data-act="copyexport">Copy code</button></div>
         <form data-form="import"><textarea name="code" placeholder="Paste a backup code here…" aria-label="Import code"></textarea>
@@ -795,8 +804,9 @@
     cldel(b) { S.checklist = S.checklist.filter(c => c.id !== b.dataset.id); commit(); },
     clreset() { S.checklist.forEach(c => { c.done = false; }); commit(); },
     ench(b) { const k = b.dataset.key; if (S.enchants[k]) delete S.enchants[k]; else S.enchants[k] = true; commit(); },
-    syncnow() { if (pushTimer) push(); else pull(true); },
-    disconnect,
+    syncnow() { push(); },
+    signin() { signIn(); },
+    signout() { signOutCloud(); },
     copyexport() {
       const ta = document.getElementById('exportCode');
       const done = () => toast('Backup code copied');
@@ -875,8 +885,6 @@
       commit();
       const inp = app.querySelector('form[data-form="cl"] input');
       if (inp) inp.focus();
-    } else if (kind === 'connect') {
-      connect(data.token);
     } else if (kind === 'import') {
       try {
         const s = JSON.parse(decodeURIComponent(escape(atob(String(data.code || '').trim()))));
@@ -898,16 +906,12 @@
     if (big) { const c = countdownParts(); big.textContent = c.text; big.classList.toggle('live', c.live); }
   }, 1000);
 
-  window.addEventListener('focus', () => pull());
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') pull();
-    else if (pushTimer) push(true);
-  });
-  window.addEventListener('pagehide', () => { if (pushTimer) push(true); });
+  window.addEventListener('pagehide', () => { if (pushTimer) push(); });
   window.addEventListener('storage', e => {
     if (e.key === LS_KEY && e.newValue) { try { S = migrate(JSON.parse(e.newValue)); render(); } catch { /* ignore */ } }
   });
 
+  try { localStorage.removeItem(LS_OLD_SYNC); } catch { /* ignore */ }
   render();
-  if (SY && SY.gistId) pull(true);
+  initCloud();
 })();
