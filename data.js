@@ -242,4 +242,7 @@ const DEFAULT_RAID_CHECKLIST = [
 ];
 
 // What you told me you already have.
+// Who this tracker is for. Stored with the character in the cloud so a guild version can list characters later.
+const CHARACTER = { race: 'undead', faction: 'horde', cls: 'priest', spec: 'shadow', level: 60 };
+
 const STARTING_GEAR = [14112 /* Felcloth Shoulders */, 13253 /* Hands of Power */];

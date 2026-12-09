@@ -517,7 +517,10 @@
     fb = { auth: authM.getAuth(app), db: fsM.getFirestore(app), authM, fsM };
     return fb;
   }
-  const userDoc = uid => fb.fsM.doc(fb.db, 'users', uid);
+  // Layout: users/{uid}/characters/{charId}. This tracker uses one character, 'main';
+  // a guild version can add more characters per account without moving any data.
+  const MAIN_CHAR = 'main';
+  const charDoc = uid => fb.fsM.doc(fb.db, 'users', uid, 'characters', MAIN_CHAR);
 
   async function initCloud() {
     if (!cloudReady) return;
@@ -551,7 +554,7 @@
   }
 
   function listen(uid) {
-    unsub = fb.fsM.onSnapshot(userDoc(uid), snap => {
+    unsub = fb.fsM.onSnapshot(charDoc(uid), snap => {
       if (snap.metadata.hasPendingWrites) return; // echo of our own save
       const d = snap.exists() ? snap.data() : null;
       const wasFirst = firstSnapshot;
@@ -589,8 +592,8 @@
     pushing = true;
     setSync('syncing', 'Saving…');
     try {
-      await fb.fsM.setDoc(userDoc(syncUI.user.uid), {
-        v: 1, updatedAt: S.updatedAt, data: JSON.stringify(S), savedAt: fb.fsM.serverTimestamp(),
+      await fb.fsM.setDoc(charDoc(syncUI.user.uid), {
+        v: 1, ...CHARACTER, name: S.charName, updatedAt: S.updatedAt, data: JSON.stringify(S), savedAt: fb.fsM.serverTimestamp(),
       });
       setSync('ok', 'Saved to the cloud.');
     } catch (e) {
