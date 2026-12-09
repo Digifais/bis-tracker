@@ -28,10 +28,12 @@ service cloud.firestore {
       function isMember() { return signedIn() && exists(memberDoc(request.auth.uid)) && myStatus() in ['member', 'officer', 'owner']; }
       function isOfficer() { return signedIn() && exists(memberDoc(request.auth.uid)) && myStatus() in ['officer', 'owner']; }
       function guildFields(d) { return validName(d.name, 40) && d.keys().hasOnly(['name', 'owner', 'createdAt']); }
+      // Who may start a guild (Firebase user UIDs). Keep it the same as GUILD_FOUNDERS in firebase-config.js.
+      function isFounder() { return signedIn() && request.auth.uid in ['LRlJvstO6TeaXPcfLXXc8Fp6XCG3']; }
 
       // Anyone signed in who has the link may see the guild name (for the invite page).
       allow read: if signedIn();
-      allow create: if signedIn() && request.resource.data.owner == request.auth.uid && guildFields(request.resource.data);
+      allow create: if isFounder() && request.resource.data.owner == request.auth.uid && guildFields(request.resource.data);
       allow update: if isLeader() && request.resource.data.owner == resource.data.owner && guildFields(request.resource.data);
       allow delete: if isLeader();
 

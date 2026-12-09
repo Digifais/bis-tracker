@@ -836,6 +836,11 @@
           <div class="full"><button class="btn" type="submit">Ask to join</button><button class="btn dark" type="button" data-act="gjoincancel">Not now</button></div>
         </form></section>`;
     }
+    if (!G.gid && !canFound()) {
+      return `<section class="frame"><div class="frame-title">Guild<small>Share your wishlist, see who needs what</small></div>
+        <p>Got an invite link from your guild? Just open it to ask to join.</p>
+        <p class="fineprint">Starting new guilds is switched off on this site for now.</p></section>`;
+    }
     if (!G.gid) {
       return `<section class="frame"><div class="frame-title">Guild<small>Share your wishlist, see who needs what</small></div>
         <p>Got an invite link from your guild? Just open it. Or start a guild here and send your members the invite link.</p>
@@ -1580,8 +1585,12 @@
   }
   const randomCode = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 56]).join('');
 
+  // Only the accounts in GUILD_FOUNDERS (firebase-config.js) may start a guild; empty list = anyone.
+  const FOUNDERS = typeof GUILD_FOUNDERS !== 'undefined' && Array.isArray(GUILD_FOUNDERS) ? GUILD_FOUNDERS : [];
+  function canFound() { return !FOUNDERS.length || (!!cloud.user && FOUNDERS.includes(cloud.user.uid)); }
   async function createGuild(name, me) {
     if (G.gid) throw new Error('You are already in a guild.');
+    if (!canFound()) throw new Error('Starting new guilds is switched off on this site for now.');
     const gref = fb.fsM.doc(col('guilds'));
     const gid = gref.id;
     await fb.fsM.setDoc(gref, { name, owner: uid(), createdAt: fb.fsM.serverTimestamp() });

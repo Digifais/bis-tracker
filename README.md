@@ -20,5 +20,5 @@ Plain HTML/CSS/JS with no build step, hosted on GitHub Pages.
 
 - `data.js`: races, classes, slots, dungeons and the rules.
 - `gear.js` and `meta.js`: generated. `python3 -I tools/build-gear.py` downloads every spec's guide and the Wowhead tooltips (cached in `.cache/`) and writes both files.
-- `firebase-config.js`: the Firebase web config (public by design). Sign-in is Google only.
+- `firebase-config.js`: the Firebase web config (public by design). Sign-in is Google only. `GUILD_FOUNDERS` lists the accounts that may start a guild (for now only the site owner); keep it the same as `isFounder()` in `firestore.rules`.
 - `firestore.rules`: who may read and write what. Paste it in the Firebase console under Firestore Database → Rules and publish it after every change.

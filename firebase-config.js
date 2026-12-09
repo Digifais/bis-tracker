@@ -10,3 +10,8 @@ const FIREBASE_CONFIG = {
   messagingSenderId: '943195067809',
   appId: '1:943195067809:web:b4d817358eef29986527e0',
 };
+
+// Google accounts (Firebase user UIDs) that may start a guild; everyone else can only join with an invite link.
+// A user UID is not secret: it is in the Firebase console under Authentication -> Users.
+// Keep this list the same as isFounder() in firestore.rules. An empty list lets anyone start a guild.
+const GUILD_FOUNDERS = ['LRlJvstO6TeaXPcfLXXc8Fp6XCG3'];
