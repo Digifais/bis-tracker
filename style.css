@@ -601,3 +601,5 @@ footer.foot a { color: #b8a77e; }
 .landing .invite-note { font: 700 16px 'Alegreya SC', serif; }
 .linkbtn { background: none; border: 0; padding: 0; color: var(--gold); text-decoration: underline; cursor: pointer; font: inherit; }
 @media (max-width: 720px) { .lpoints { grid-template-columns: 1fr; } }
+.sync-pill.offline .dot { background: #ff9d2e; box-shadow: 0 0 6px #ff9d2e; }
+.syncstate.offline { border-color: rgba(255, 157, 46, .5); color: #ffd6a3; }

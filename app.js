@@ -1311,6 +1311,10 @@
   const dirty = new Set();
   let profileDirty = false;
   let pushTimer = null, pushing = false, again = false;
+  // Offline: the browser says so, or a save has been waiting for a while. Saves wait and go through once the connection is back.
+  const net = { down: navigator.onLine === false };
+  const OFFLINE_MSG = 'Offline. Your changes are saved on this computer and upload when the connection is back.';
+  const pendingWork = () => !!(pushing || pushTimer || dirty.size || profileDirty);
   const deletedIds = new Set(); // characters deleted on purpose on this page (only these are deleted in the cloud)
 
   function syncPillInner() {
@@ -1318,10 +1322,11 @@
     if (!cloudReady) label = 'This browser only';
     else if (cloud.loading) label = 'Connecting…';
     else if (!cloud.user) label = 'Sign in to sync';
-    else label = { ok: 'Synced', syncing: 'Syncing…', pending: 'Saving…', error: 'Sync error', off: 'Synced' }[cloud.status] || 'Synced';
+    else label = { ok: 'Synced', syncing: 'Syncing…', pending: 'Saving…', error: 'Sync error', off: 'Synced', offline: 'Offline' }[cloud.status] || 'Synced';
     return `<span class="dot"></span>${label}`;
   }
   function setSync(status, msg) {
+    if (net.down && cloud.user && status !== 'error') { status = 'offline'; msg = OFFLINE_MSG; }
     cloud.status = status; cloud.msg = msg; cloud.at = new Date();
     document.querySelectorAll('[data-sync-pill]').forEach(el => { el.className = `sync-pill ${status}`; el.innerHTML = syncPillInner(); });
     const box = document.getElementById('syncBox');
@@ -1423,11 +1428,8 @@
         const c = parseRemote(r, d.id);
         if (c) { L.chars[d.id] = c; changed.add(d.id); }
       } else if (rAt < local.updatedAt) {
-        const useRemote = first && confirm(
-          `${local.name} has saved progress in the cloud (last saved ${new Date(rAt).toLocaleString()}) and different progress on this computer.\n\n` +
-          'OK = load the cloud progress on this computer (recommended)\nCancel = replace the cloud progress with this computer\'s');
-        const c = useRemote ? parseRemote(r, d.id) : null;
-        if (c) { L.chars[d.id] = c; changed.add(d.id); } else dirty.add(d.id);
+        // newer here: changes made on this computer that never reached the cloud (made offline, say), so upload them
+        dirty.add(d.id);
       }
     }
     for (const id of Object.keys(L.chars)) {
@@ -1474,6 +1476,7 @@
     if (pushing) { again = true; return; }
     pushing = true;
     setSync('syncing', 'Saving…');
+    const slow = setTimeout(() => { if (pushing) { net.down = true; setSync('offline', OFFLINE_MSG); } }, 6000);
     const ids = [...dirty];
     dirty.clear();
     const prefs = profileDirty;
@@ -1499,12 +1502,14 @@
       }
       if (prefs) await setProfile({ prefs: L.prefs });
       persist();
+      net.down = false; // the cloud answered, so we're connected
       setSync('ok', 'Saved to the cloud.');
     } catch (e) {
       ids.forEach(id => dirty.add(id));
       if (prefs) profileDirty = true;
       setSync('error', fsErr(e));
     } finally {
+      clearTimeout(slow);
       pushing = false;
       if (again) { again = false; flush(); }
     }
@@ -1547,7 +1552,7 @@
     if (!confirm('Sign out on this computer?\n\nYour characters are saved in the cloud and disappear from this computer until you sign in again.')) return;
     setSync('syncing', 'Saving everything before you sign out…');
     if (!(await saveEverything())) {
-      if (cloud.status !== 'error') setSync('error', 'Could not reach the cloud. Your changes are saved on this computer and sync when you are back online.');
+      if (cloud.status !== 'error') { net.down = true; setSync('offline', OFFLINE_MSG); }
       alert('Your latest changes could not be saved to the cloud yet, so you are still signed in and nothing is lost.\n\nCheck your internet connection and try again.');
       return;
     }
@@ -1731,6 +1736,24 @@
   }, 1000);
 
   window.addEventListener('pagehide', () => { if (pushTimer) flush(); });
+  window.addEventListener('offline', () => {
+    net.down = true;
+    if (cloud.user) setSync('offline', OFFLINE_MSG);
+  });
+  window.addEventListener('online', () => {
+    net.down = false;
+    if (!cloud.user) return;
+    if (pushing) setSync('syncing', 'Back online, saving your changes…'); // the waiting save goes through by itself
+    else if (pendingWork()) flush();
+    else setSync('ok', 'Back online.');
+  });
+  // Closing the tab: save the last click right away, and warn when changes are still waiting for the connection.
+  window.addEventListener('beforeunload', e => {
+    if (!cloud.user || !fb) return;
+    if (pushTimer && !pushing) flush();
+    if (net.down && pendingWork()) { e.preventDefault(); e.returnValue = ''; }
+  });
+
   window.addEventListener('storage', e => {
     if (e.key === LS && e.newValue) { try { L = migrateStore(JSON.parse(e.newValue)); syncCur(); render(); } catch { /* ignore */ } }
   });
