@@ -7,6 +7,7 @@ A Classic-styled pre-raid Best-in-Slot tracker for every class and spec, for you
 You sign in with Google to use it. Your characters are saved to your account and follow you to every computer; signing out removes them from that computer until you sign in again.
 
 - **Characters**: add as many as you like (any race, class and spec) and switch between them at the top. Each character has its own gear, rules, checklist and notes.
+- **Dual spec**: give a character an off spec and switch between Main and Off at the top. Each spec has its own BiS list, progress, loot plan and enchants; items you own count for both. In the guild, off-spec needs are marked OS.
 - **Character**: paper doll with every slot of your class (two-hander or main hand + off hand, and wand, bow, libram, totem or idol). ✓ means you own the best item you can get, ▲ means an upgrade is available. Click a slot to see all options; ★ puts an item on your wishlist.
 - **Loot Plan**: every open upgrade grouped by dungeon and boss, with the best runs first. Also covers the Undermine Reals vendor, quests, vendors and reputation, Tier 0.5 and the Darkmoon Faire.
 - **Raid Prep**: countdown to raid night, a raid checklist for your class, enchants from the guide, and notes.

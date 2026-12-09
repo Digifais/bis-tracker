@@ -53,6 +53,8 @@
       cls,
       spec: s.spec,
       weapon: s.weapon,
+      spec2: s.spec2 || null,   // off spec (dual spec), or null
+      weapon2: s.weapon2 || null,
       have: obj(s.have), skip: obj(s.skip), wish: obj(s.wish), runs: obj(s.runs), enchants: obj(s.enchants),
       reals: Math.max(0, parseInt(s.reals, 10) || 0),
       checklist: Array.isArray(s.checklist) ? s.checklist.filter(x => x && x.id && x.t) : defaultChecklist(cls),
@@ -64,15 +66,18 @@
     if (!SPECS[specKey(c)]) c.spec = legacy ? 'shadow' : specsOf(cls)[0];
     if (c.weapon !== '1h' && c.weapon !== '2h') c.weapon = legacy ? '2h' : defaultWeapon(c.cls, c.spec);
     if (CLASSES[cls].no2h) c.weapon = '1h';
+    if (!c.spec2 || c.spec2 === c.spec || !SPECS[`${cls}-${c.spec2}`]) { c.spec2 = null; c.weapon2 = null; }
+    else if (CLASSES[cls].no2h) c.weapon2 = '1h';
+    else if (c.weapon2 !== '1h' && c.weapon2 !== '2h') c.weapon2 = defaultWeapon(cls, c.spec2);
     const r = obj(s.rules);
     for (const rule of RULES) c.rules[rule.key] = rule.key in r ? !!r[rule.key] : rule.def;
     // the old tracker called the staff slot "weapon" and the wand slot "wand"
     for (const x of c.custom) { if (x.slot === 'weapon') x.slot = 'twohand'; if (x.slot === 'wand') x.slot = 'ranged'; }
     return c;
   }
-  function newChar({ name, race, cls, spec, weapon }) {
+  function newChar({ name, race, cls, spec, weapon, spec2 = null }) {
     const id = 'c' + Date.now().toString(36) + uidShort();
-    return migrateChar({ id, name, race, cls, spec, weapon: weapon || defaultWeapon(cls, spec), updatedAt: Date.now() }, id);
+    return migrateChar({ id, name, race, cls, spec, weapon: weapon || defaultWeapon(cls, spec), spec2, updatedAt: Date.now() }, id);
   }
 
   /* ================= local store ================= */
@@ -108,9 +113,25 @@
     } catch { /* ignore */ }
     return st;
   }
+  // Dual spec: ticks, wishlist, rules and notes belong to the character; only the spec and weapon choice differ.
+  // C is the active character seen through the spec you picked at the top (main or off).
+  const VIEW_KEY = LS + '.view'; // which spec each character shows on this computer (not synced)
+  const VIEW = (() => { try { return obj(JSON.parse(localStorage.getItem(VIEW_KEY))); } catch { return {}; } })();
+  const saveView = () => { try { localStorage.setItem(VIEW_KEY, JSON.stringify(VIEW)); } catch { /* ignore */ } };
+  const offOn = c => !!(c && c.spec2 && VIEW[c.id] === 'off');
+  function asSpec(c, off) {
+    if (!c || !off || !c.spec2) return c;
+    return new Proxy(c, {
+      get: (t, k) => (k === 'spec' ? t.spec2 : k === 'weapon' ? t.weapon2 : k === 'isOff' ? true : t[k]),
+      set: (t, k, v) => { if (k === 'spec') t.spec2 = v; else if (k === 'weapon') t.weapon2 = v; else t[k] = v; return true; },
+    });
+  }
+
   let L = loadStore();
-  let C = L.chars[L.active] || null;
-  const syncCur = () => { if (!L.chars[L.active]) L.active = Object.keys(L.chars)[0] || null; C = L.chars[L.active] || null; };
+  let C = null;
+  const rawC = () => L.chars[L.active] || null; // the active character itself (main spec)
+  const syncCur = () => { if (!L.chars[L.active]) L.active = Object.keys(L.chars)[0] || null; C = asSpec(rawC(), offOn(rawC())); };
+  syncCur();
 
   const UI = {
     tab: ['character', 'plan', 'raid', 'guild', 'settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'character',
@@ -357,7 +378,8 @@
   }
   const rankBadge = r => `<span class="rank ${(RANKS[r] || RANKS.Option).cls}">${esc((RANKS[r] || RANKS.Option).label)}</span>`;
   const classColor = cls => (CLASSES[cls] || {}).color || '#fff';
-  const charLine = c => `Level 60 ${esc(RACES[c.race].name)} <span class="cls" style="color:${classColor(c.cls)}">${esc(CLASSES[c.cls].name)}</span> · <span class="spec">${esc(specLabel(c.cls, c.spec))}</span>`;
+  const specsText = c => esc(specLabel(c.cls, c.spec)) + (c.spec2 ? ` / ${esc(specLabel(c.cls, c.spec2))}` : '');
+  const charLine = c => `Level 60 ${esc(RACES[c.race].name)} <span class="cls" style="color:${classColor(c.cls)}">${esc(CLASSES[c.cls].name)}</span> · <span class="spec">${specsText(c)}</span>`;
   const specIcon = (cls, spec) => SPEC_ICONS[`${cls}-${spec}`] || 'inv_misc_questionmark';
   function wishBtn(it) {
     if (it.custom || isOwned(it)) return '';
@@ -390,13 +412,22 @@
   function charSwitcher() {
     const ids = Object.keys(L.chars);
     return `<select class="charpick" data-bind="activeChar" aria-label="Switch character" title="Switch character">
-      ${ids.map(id => `<option value="${esc(id)}" ${id === L.active ? 'selected' : ''}>${esc(L.chars[id].name)} · ${esc(specLabel(L.chars[id].cls, L.chars[id].spec))} ${esc(CLASSES[L.chars[id].cls].name)}</option>`).join('')}
+      ${ids.map(id => `<option value="${esc(id)}" ${id === L.active ? 'selected' : ''}>${esc(L.chars[id].name)} · ${specsText(L.chars[id])} ${esc(CLASSES[L.chars[id].cls].name)}</option>`).join('')}
       <option value="__new">＋ New character…</option>
     </select>`;
   }
 
   const BRAND = `<div class="brand"><img src="icon-64.png?v=12" alt="" width="30" height="30"><span>BiS Tracker</span><small>WoW: Forever</small></div>`;
   const FAN_NOTE = '<br><span class="fan">Fan-made, not affiliated with Blizzard Entertainment.</span>';
+
+  // Main / off spec switch for dual-spec characters; a shortcut to add an off spec otherwise.
+  function specSwitch() {
+    const c = rawC();
+    if (!c.spec2) return `<span class="spec">${esc(specLabel(c.cls, c.spec))}</span> <button class="linkbtn offadd" data-act="offspec" title="Dual spec? Add your second spec">＋ Off spec</button>`;
+    const btn = (off, spec) => `<button class="specbtn ${offOn(c) === off ? 'on' : ''}" data-act="specview" data-off="${off ? 1 : 0}" aria-pressed="${offOn(c) === off}" title="Show ${off ? 'off' : 'main'} spec gear">
+      <img src="${ICON(specIcon(c.cls, spec), 'small')}" alt="">${esc(specLabel(c.cls, spec))}<small>${off ? 'Off' : 'Main'}</small></button>`;
+    return `<span class="specswitch" role="group" aria-label="Spec">${btn(false, c.spec)}${btn(true, c.spec2)}</span>`;
+  }
 
   function renderHeader(p) {
     return `
@@ -407,10 +438,10 @@
           <input class="charname" data-bind="charName" value="${esc(C.name)}" maxlength="24" aria-label="Character name" spellcheck="false" title="Click to rename" style="color:${classColor(C.cls)}">
           ${charSwitcher()}
         </div>
-        <div class="sub">${charLine(C)}</div>
+        <div class="sub">Level 60 ${esc(RACES[C.race].name)} <span class="cls" style="color:${classColor(C.cls)}">${esc(CLASSES[C.cls].name)}</span> · ${specSwitch()}</div>
         <div class="xp" title="Slots where you own the best item you can get under your rules">
           <div class="fill" style="width:${p.pct}%"></div>
-          <div class="txt">Pre-raid BiS · ${p.done} / ${p.total} slots · ${p.pct}%</div>
+          <div class="txt">${C.isOff ? `Off spec (${esc(specLabel(C.cls, C.spec))})` : 'Pre-raid'} BiS · ${p.done} / ${p.total} slots · ${p.pct}%</div>
         </div>
       </div>
       <div class="raid" id="raidTimer">${raidTimerHTML()}</div>
@@ -661,10 +692,11 @@
           ${ench.length ? `<p class="small" style="margin:0 0 6px;font-size:13px;color:#6b4a22">From the guide. Ask a guild enchanter or leatherworker if you don't make them yourself.</p>
           <ul class="plist">
             ${ench.map(e => {
-              const on = !!C.enchants[e.key];
+              const ekey = (C.isOff ? C.spec + ':' : '') + e.key; // off-spec enchants are ticked separately
+              const on = !!C.enchants[ekey];
               const meta = (META[e.type] || {})[e.id] || {};
               return `<li class="${on ? 'done' : ''}">
-                <button class="check ${on ? 'on' : ''}" data-act="ench" data-key="${e.key}" aria-pressed="${on}">✓</button>
+                <button class="check ${on ? 'on' : ''}" data-act="ench" data-key="${ekey}" aria-pressed="${on}">✓</button>
                 <span class="grow"><b>${esc(e.slot)}:</b> <a href="${WOWHEAD}/${e.type}=${e.id}" target="_blank" rel="noopener">${esc(meta.n || e.name)}</a>${e.how ? `<br><span class="small">${esc(e.how)}</span>` : ''}</span></li>`;
             }).join('')}
           </ul>` : `<p class="small" style="color:#6b4a22">The guide for this spec has no enchant list. Note yours below.</p>`}
@@ -685,12 +717,13 @@
       <label>Class<select name="cls" data-nc="cls">${classOptions(race, cls)}</select></label>
       <label>Spec<select name="spec" data-nc="spec">${specOptions(cls)}</select></label>
       <label>Weapons<select name="weapon" data-nc="weapon">${weaponOptions(cls, specsOf(cls)[0])}</select></label>
+      <label>Off spec <span class="muted">(dual spec)</span><select name="spec2" data-nc="spec2"><option value="">None</option>${specOptions(cls, '', specsOf(cls)[0])}</select></label>
       <div class="full"><button class="btn" type="submit">${first ? 'Create character' : 'Add character'}</button>
         ${first ? '' : '<button class="btn dark" type="button" data-act="cancelnew">Cancel</button>'}</div>
     </form>`;
   }
   const classOptions = (race, sel) => RACES[race].classes.map(k => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(CLASSES[k].name)}</option>`).join('');
-  const specOptions = (cls, sel) => specsOf(cls).map(s => `<option value="${s}" ${s === sel ? 'selected' : ''}>${esc(specLabel(cls, s))}</option>`).join('');
+  const specOptions = (cls, sel, not) => specsOf(cls).filter(s => s !== not).map(s => `<option value="${s}" ${s === sel ? 'selected' : ''}>${esc(specLabel(cls, s))}</option>`).join('');
   function weaponOptions(cls, spec, sel) {
     const def = sel || defaultWeapon(cls, spec);
     if (CLASSES[cls].no2h) return '<option value="1h" selected>Main hand + off hand</option>';
@@ -703,7 +736,11 @@
       form.cls.innerHTML = classOptions(race, keep);
     }
     if (changed === 'race' || changed === 'cls') form.spec.innerHTML = specOptions(form.cls.value);
-    if (changed !== 'weapon') form.weapon.innerHTML = weaponOptions(form.cls.value, form.spec.value);
+    if (changed !== 'weapon' && changed !== 'spec2') form.weapon.innerHTML = weaponOptions(form.cls.value, form.spec.value);
+    if (changed !== 'weapon' && changed !== 'spec2') {
+      const keep = form.spec2.value;
+      form.spec2.innerHTML = '<option value="">None</option>' + specOptions(form.cls.value, keep, form.spec.value);
+    }
   }
 
   // Signed out: the site is only usable with an account, so this is all there is.
@@ -748,8 +785,8 @@
 
   // Where an item comes from, as that character's own spec guide says it (guides differ, e.g. PvP vs reputation).
   const specSrc = new Map();
-  function srcFor(card, id) {
-    const k = `${card.cls}-${card.spec}`;
+  function srcFor(card, id, spec = card.spec) {
+    const k = `${card.cls}-${spec}`;
     if (!specSrc.has(k)) specSrc.set(k, new Map(((SPECS[k] || {}).items || []).map(i => [i.id, i.src])));
     return specSrc.get(k).get(id) || ITEM_SRC.get(id);
   }
@@ -758,10 +795,13 @@
     const placed = new Map(); // itemId -> boss key it was first listed under (guides sometimes name another boss)
     for (const card of G.cards) {
       const wishes = new Set((card.wish || []).map(Number));
-      const ids = new Set((card.needs || []).map(Number).concat([...wishes]));
+      const mainNeeds = new Set((card.needs || []).map(Number));
+      const offNeeds = new Set(card.spec2 ? (card.needs2 || []).map(Number) : []);
+      const ids = new Set([...mainNeeds, ...wishes, ...offNeeds]);
       for (const id of ids) {
         if (UI.gwish && !wishes.has(id)) continue;
-        const src = srcFor(card, id);
+        const os = !mainNeeds.has(id) && offNeeds.has(id); // only the off spec wants it
+        const src = os ? srcFor(card, id, card.spec2) : srcFor(card, id);
         if (!src) continue;
         const key = instKeyOfSrc(src);
         if (UI.gfilter !== 'all' && UI.gfilter !== key) continue;
@@ -773,24 +813,28 @@
         if (!bosses.has(bk)) bosses.set(bk, new Map());
         const items = bosses.get(bk);
         if (!items.has(id)) items.set(id, []);
-        items.get(id).push({ card, wish: wishes.has(id) });
+        items.get(id).push({ card, wish: wishes.has(id), os });
       }
     }
     return map;
   }
   function whoChip(e) {
     const mine = cloud.user && e.card.uid === cloud.user.uid;
-    return `<span class="who-chip ${e.wish ? 'wish' : ''} ${mine ? 'mine' : ''}" style="color:${classColor(e.card.cls)}" title="${esc(e.card.name)} · ${esc(specLabel(e.card.cls, e.card.spec))} ${esc((CLASSES[e.card.cls] || {}).name || '')}${e.wish ? ' · on their wishlist' : ''}">${e.wish ? '★ ' : ''}${esc(e.card.name)}</span>`;
+    const spec = e.os ? e.card.spec2 : e.card.spec;
+    return `<span class="who-chip ${e.wish ? 'wish' : ''} ${mine ? 'mine' : ''} ${e.os ? 'os' : ''}" style="color:${classColor(e.card.cls)}" title="${esc(e.card.name)} · ${esc(specLabel(e.card.cls, spec))} ${esc((CLASSES[e.card.cls] || {}).name || '')}${e.os ? ' · off spec' : ''}${e.wish ? ' · on their wishlist' : ''}">${e.wish ? '★ ' : ''}${esc(e.card.name)}${e.os ? '<small>OS</small>' : ''}</span>`;
   }
   function renderNeeds() {
     const map = needsByInstance();
     const keys = [...map.keys()].map(k => ({ k, inst: instOf(k), n: [...map.get(k).values()].reduce((a, b) => a + b.size, 0) }))
       .sort((a, b) => isRun(b.inst) - isRun(a.inst) || b.n - a.n);
     const allKeys = new Set();
-    for (const card of G.cards) for (const id of (card.needs || []).concat(card.wish || [])) { const s = srcFor(card, Number(id)); if (s) allKeys.add(instKeyOfSrc(s)); }
+    for (const card of G.cards) {
+      for (const id of (card.needs || []).concat(card.wish || [])) { const s = srcFor(card, Number(id)); if (s) allKeys.add(instKeyOfSrc(s)); }
+      if (card.spec2) for (const id of card.needs2 || []) { const s = srcFor(card, Number(id), card.spec2); if (s) allKeys.add(instKeyOfSrc(s)); }
+    }
     const opts = [...allKeys].map(k => ({ k, inst: instOf(k) })).sort((a, b) => isRun(b.inst) - isRun(a.inst) || a.inst.name.localeCompare(b.inst.name));
     return `<section class="frame">
-      <div class="frame-title">Who needs what<small>Upgrades and wishlists of everyone in the guild, per boss</small></div>
+      <div class="frame-title">Who needs what<small>Upgrades and wishlists of everyone in the guild, per boss · <span class="os-key">OS</span> = off spec</small></div>
       <div class="row gfilters">
         <label>Show <select data-bind="gfilter"><option value="all">Everywhere</option>${opts.map(o => `<option value="${esc(o.k)}" ${UI.gfilter === o.k ? 'selected' : ''}>${esc(o.inst.name)}</option>`).join('')}</select></label>
         <button class="toggle" data-act="gwish"><span class="check ${UI.gwish ? 'on' : ''}">✓</span> Wishlists only</button>
@@ -804,7 +848,7 @@
             .sort((a, b) => b[1].length - a[1].length)
             .map(([id, who]) => {
               const it = { id, name: (META.item[id] || {}).n || `Item #${id}`, src: ITEM_SRC.get(id) };
-              who.sort((a, b) => b.wish - a.wish || a.card.name.localeCompare(b.card.name));
+              who.sort((a, b) => a.os - b.os || b.wish - a.wish || a.card.name.localeCompare(b.card.name)); // main spec first
               return `<div class="prow gneed">${slotIcon(it)}<div>${itemLink(it)}<div class="whos">${who.map(whoChip).join(' ')}</div></div><span class="count">${who.length}</span></div>`;
             }).join('')).join('')}
         </article>`;
@@ -831,7 +875,10 @@
           </div>
           ${cards.length ? cards.map(card => `<div class="mchar"><img src="${ICON(specIcon(card.cls, card.spec), 'small')}" alt="">
             <span style="color:${classColor(card.cls)}">${esc(card.name)}</span> <span class="muted">${esc(specLabel(card.cls, card.spec))} ${esc((CLASSES[card.cls] || {}).name || '')} · ${esc((RACES[card.race] || {}).name || '')}</span>
-            <span class="xp mini" title="Pre-raid BiS"><span class="fill" style="width:${Number(card.pct) || 0}%"></span><span class="txt">${Number(card.pct) || 0}%</span></span></div>`).join('') : '<div class="mchar muted">No characters shared yet</div>'}
+            <span class="xp mini" title="Pre-raid BiS"><span class="fill" style="width:${Number(card.pct) || 0}%"></span><span class="txt">${Number(card.pct) || 0}%</span></span></div>
+            ${card.spec2 && SPECS[`${card.cls}-${card.spec2}`] ? `<div class="mchar off"><img src="${ICON(specIcon(card.cls, card.spec2), 'small')}" alt="">
+              <span class="muted">Off spec: ${esc(specLabel(card.cls, card.spec2))}</span>
+              <span class="xp mini" title="Off-spec BiS"><span class="fill" style="width:${Number(card.pct2) || 0}%"></span><span class="txt">${Number(card.pct2) || 0}%</span></span></div>` : ''}`).join('') : '<div class="mchar muted">No characters shared yet</div>'}
         </div>`;
       }).join('')}</div>
     </section>`;
@@ -921,23 +968,31 @@
 
   function charCard() {
     const ids = Object.keys(L.chars);
+    const R = rawC();
     return `<section class="frame">
       <div class="frame-title">Characters<small>Each has its own gear, rules and checklist</small></div>
       <div class="chars">${ids.map(id => {
         const c = L.chars[id];
         const p = progress(allSlotInfo(c), c);
+        const o = c.spec2 ? asSpec(c, true) : null;
+        const pct = o ? `${p.pct}% / ${progress(allSlotInfo(o), o).pct}%` : `${p.pct}%`;
         return `<div class="charrow ${id === L.active ? 'on' : ''}">
           <img src="${ICON(specIcon(c.cls, c.spec), 'medium')}" alt="">
-          <div><b style="color:${classColor(c.cls)}">${esc(c.name)}</b><br><span class="muted">${charLine(c)} · ${p.pct}% BiS</span></div>
+          <div><b style="color:${classColor(c.cls)}">${esc(c.name)}</b><br><span class="muted">${charLine(c)} · ${pct} BiS</span></div>
           <span class="mact">${id === L.active ? '<span class="chip">Playing</span>' : `<button class="btn sm" data-act="pick" data-id="${esc(id)}">Switch</button>`}
             <button class="btn dark sm" data-act="delchar" data-id="${esc(id)}">Delete</button></span>
         </div>`;
       }).join('')}</div>
       <h3 class="sub-h">${esc(C.name)}</h3>
       <div class="row">
-        <label>Spec <select data-bind="spec">${specOptions(C.cls, C.spec)}</select></label>
-        ${CLASSES[C.cls].no2h ? '' : `<label>Weapons <select data-bind="weapon">${weaponOptions(C.cls, C.spec, C.weapon)}</select></label>`}
-        <label>Race <select data-bind="race">${Object.entries(RACES).filter(([, r]) => r.classes.includes(C.cls)).map(([k, r]) => `<option value="${k}" ${k === C.race ? 'selected' : ''}>${esc(r.name)} (${FACTIONS[r.faction]})</option>`).join('')}</select></label>
+        <label>Main spec <select data-bind="spec">${specOptions(R.cls, R.spec)}</select></label>
+        ${CLASSES[R.cls].no2h ? '' : `<label>Weapons <select data-bind="weapon">${weaponOptions(R.cls, R.spec, R.weapon)}</select></label>`}
+        <label>Race <select data-bind="race">${Object.entries(RACES).filter(([, r]) => r.classes.includes(R.cls)).map(([k, r]) => `<option value="${k}" ${k === R.race ? 'selected' : ''}>${esc(r.name)} (${FACTIONS[r.faction]})</option>`).join('')}</select></label>
+      </div>
+      <div class="row">
+        <label>Off spec <select data-bind="spec2"><option value="">None</option>${specOptions(R.cls, R.spec2, R.spec)}</select></label>
+        ${R.spec2 && !CLASSES[R.cls].no2h ? `<label>Weapons <select data-bind="weapon2">${weaponOptions(R.cls, R.spec2, R.weapon2)}</select></label>` : ''}
+        <span class="fineprint">${R.spec2 ? 'Switch between your specs at the top. Items you tick count for both.' : 'Dual spec? Add your second spec here.'}</span>
       </div>
       ${UI.addChar ? `<h3 class="sub-h">New character</h3>${newCharForm()}` : '<div class="row" style="margin-top:12px"><button class="btn" data-act="addchar">＋ Add a character</button></div>'}
     </section>`;
@@ -1138,6 +1193,12 @@
     clreset() { C.checklist.forEach(c => { c.done = false; }); commit(); },
     ench(b) { const k = b.dataset.key; if (C.enchants[k]) delete C.enchants[k]; else C.enchants[k] = true; commit(); },
     pick(b) { switchChar(b.dataset.id); },
+    specview(b) { VIEW[L.active] = b.dataset.off === '1' ? 'off' : 'main'; saveView(); UI.slot = 'head'; render(); },
+    offspec() {
+      UI.tab = 'settings'; history.replaceState(null, '', '#settings'); render();
+      const f = app.querySelector('select[data-bind="spec2"]');
+      if (f) { f.scrollIntoView({ block: 'center' }); f.focus(); }
+    },
     delchar(b) { deleteChar(b.dataset.id); },
     addchar() { UI.addChar = true; render(); const f = app.querySelector('form[data-form="newchar"] input[name="name"]'); if (f) f.focus(); },
     cancelnew() { UI.addChar = false; render(); },
@@ -1147,7 +1208,8 @@
     copyexport() { copyField('exportCode', 'Backup code copied'); },
     reset() {
       if (!confirm(`Reset ALL of ${C.name}'s progress (items, wishlist, runs, checklist, notes)? This cannot be undone.`)) return;
-      const keep = { id: C.id, name: C.name, race: C.race, cls: C.cls, spec: C.spec, weapon: C.weapon };
+      const R = rawC();
+      const keep = { id: R.id, name: R.name, race: R.race, cls: R.cls, spec: R.spec, weapon: R.weapon, spec2: R.spec2, weapon2: R.weapon2 };
       L.chars[C.id] = migrateChar(keep, C.id);
       syncCur();
       commit();
@@ -1202,10 +1264,26 @@
         if (t.value === '__new') { UI.tab = 'settings'; UI.addChar = true; history.replaceState(null, '', '#settings'); render(); const f = app.querySelector('form[data-form="newchar"] input[name="name"]'); if (f) f.focus(); }
         else switchChar(t.value);
         break;
-      case 'spec':
-        if (SPECS[`${C.cls}-${t.value}`]) { C.spec = t.value; if (!CLASSES[C.cls].no2h) C.weapon = defaultWeapon(C.cls, C.spec); UI.slot = 'head'; commit(); toast(`${esc(C.name)} is now ${esc(specLabel(C.cls, C.spec))}. Items you ticked stay ticked.`); }
+      case 'spec': {
+        const R = rawC(), v = t.value;
+        if (!SPECS[`${R.cls}-${v}`] || v === R.spec) break;
+        if (v === R.spec2) [R.spec, R.spec2, R.weapon, R.weapon2] = [R.spec2, R.spec, R.weapon2, R.weapon]; // swap main and off
+        else R.weapon = defaultWeapon(R.cls, (R.spec = v));
+        UI.slot = 'head'; commit();
+        toast(`${esc(R.name)}'s main spec is now ${esc(specLabel(R.cls, R.spec))}. Items you ticked stay ticked.`);
         break;
-      case 'weapon': C.weapon = t.value === '1h' ? '1h' : '2h'; UI.slot = 'head'; commit(); break;
+      }
+      case 'spec2': {
+        const R = rawC(), v = t.value;
+        if (!v) { R.spec2 = null; R.weapon2 = null; VIEW[R.id] = 'main'; saveView(); UI.slot = 'head'; commit(); toast('Off spec removed'); break; }
+        if (!SPECS[`${R.cls}-${v}`] || v === R.spec) break;
+        R.spec2 = v; R.weapon2 = defaultWeapon(R.cls, v);
+        UI.slot = 'head'; commit();
+        toast(`Off spec: ${esc(specLabel(R.cls, v))}. Switch between your specs at the top.`);
+        break;
+      }
+      case 'weapon': rawC().weapon = t.value === '1h' ? '1h' : '2h'; UI.slot = 'head'; commit(); break;
+      case 'weapon2': if (rawC().spec2) { rawC().weapon2 = t.value === '1h' ? '1h' : '2h'; UI.slot = 'head'; commit(); } break;
       case 'race': if (RACES[t.value]) { C.race = t.value; commit(); } break;
       case 'gfilter': UI.gfilter = t.value; render(); break;
       default: break;
@@ -1227,7 +1305,8 @@
     if (kind === 'newchar') {
       const name = String(data.name || '').trim().slice(0, 24);
       if (!name || !RACES[data.race] || !RACES[data.race].classes.includes(data.cls) || !SPECS[`${data.cls}-${data.spec}`]) return;
-      const c = newChar({ name, race: data.race, cls: data.cls, spec: data.spec, weapon: data.weapon });
+      const spec2 = data.spec2 && data.spec2 !== data.spec && SPECS[`${data.cls}-${data.spec2}`] ? data.spec2 : null;
+      const c = newChar({ name, race: data.race, cls: data.cls, spec: data.spec, weapon: data.weapon, spec2 });
       L.chars[c.id] = c;
       L.active = c.id;
       UI.addChar = false;
@@ -1633,18 +1712,26 @@
     render();
   }
 
-  function cardOf(c) {
+  function specNeeds(c) {
     const infos = allSlotInfo(c);
-    const p = progress(infos, c);
     const needs = new Set();
     for (const s of activeSlots(c)) for (const it of infos[s.key].upgrades) if (!it.custom) needs.add(it.id);
+    return { p: progress(infos, c), needs };
+  }
+  function cardOf(c) {
+    c = L.chars[c.id] || c; // always the character itself, never the off-spec view
+    const main = specNeeds(c);
+    const off = c.spec2 ? specNeeds(asSpec(c, true)) : null;
     const wish = Object.keys(c.wish).map(Number).filter(n => n && !c.have[n]);
     return {
       uid: uid(), charId: c.id, name: c.name, race: c.race, cls: c.cls, spec: c.spec, faction: factionOf(c),
-      pct: p.pct, done: p.done, total: p.total, needs: [...needs], wish, updatedAt: Date.now(),
+      pct: main.p.pct, done: main.p.done, total: main.p.total, needs: [...main.needs], wish,
+      // off spec: what only the off spec needs ("OS" for the guild), and its progress
+      spec2: c.spec2 || null, pct2: off ? off.p.pct : null, needs2: off ? [...off.needs].filter(id => !main.needs.has(id)) : [],
+      updatedAt: Date.now(),
     };
   }
-  const cardKey = x => JSON.stringify([x.name, x.race, x.cls, x.spec, x.pct, x.done, x.total, x.needs, x.wish]);
+  const cardKey = x => JSON.stringify([x.name, x.race, x.cls, x.spec, x.pct, x.done, x.total, x.needs, x.wish, x.spec2 || null, x.pct2 ?? null, x.needs2 || []]);
   async function publishCard(c) {
     if (!c || !G.gid) return;
     const card = cardOf(c);

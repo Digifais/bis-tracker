@@ -616,3 +616,17 @@ footer.foot a { color: #b8a77e; }
 .brand small { font: 500 14px 'Alegreya SC', serif; color: var(--muted); }
 footer.foot .fan { display: inline-block; margin-top: 4px; font-size: 12px; color: #5f5849; }
 .welcome { margin-top: 10px; }
+
+/* ---------- dual spec ---------- */
+.specswitch { display: inline-flex; gap: 4px; vertical-align: middle; flex-wrap: wrap; }
+.specbtn { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px 2px 3px; border: 1px solid var(--bronze); border-radius: 13px; background: rgba(0,0,0,.35); color: var(--muted); font: 600 13px 'Alegreya SC', serif; cursor: pointer; }
+.specbtn img { width: 18px; height: 18px; border-radius: 50%; box-shadow: 0 0 0 1px #000; }
+.specbtn small { font-size: 10px; opacity: .7; text-transform: uppercase; letter-spacing: .05em; }
+.specbtn:hover { color: var(--ink); border-color: var(--gold-dim); }
+.specbtn.on { border-color: var(--gold); color: var(--gold); background: rgba(255, 209, 0, .08); box-shadow: 0 0 8px rgba(255, 209, 0, .18); }
+.offadd { font-size: 13px; margin-left: 4px; }
+.who-chip small, .os-key { display: inline-block; margin-left: 4px; padding: 0 4px; border-radius: 3px; background: #3a2c18; color: #e8b923; font: 700 9.5px/1.5 system-ui, sans-serif; letter-spacing: .04em; vertical-align: 1px; }
+.os-key { margin-left: 0; }
+.who-chip.os { opacity: .8; }
+.mchar.off { grid-template-columns: 18px minmax(0, 1fr) 70px; padding-left: 22px; opacity: .85; }
+.mchar.off img { width: 16px; height: 16px; }
