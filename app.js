@@ -986,7 +986,7 @@
       app.innerHTML = '<p class="loading">Summoning your gear…</p>';
       return;
     }
-    if (cloudReady && !cloud.user) {
+    if (cloudReady && !cloud.user && !cloud.loading) {
       document.title = 'BiS Tracker · WoW: Forever';
       app.innerHTML = renderLanding() + foot;
       return;
