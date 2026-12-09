@@ -1,10 +1,10 @@
 /* Shadow Priest pre-raid BiS data — WoW: Forever, Phase 1 (patch 1.60.1)
  * Source: Wowhead guide by Jereico, updated 2026/12/08
  *   https://www.wowhead.com/forever/guide/classes/priest/shadow/bis-gear
- * Filtered for: Undead (Horde) priest, 2H staff (no 1H / off-hand),
- *   no crafting, no auction house, no PvP.
- * Items that break those rules stay in the data with an `ex` (exclusion) reason so the
- * app can show them greyed out — and you can still tick them if one falls in your lap.
+ * Filtered for: Undead (Horde) priest, 2H staff (no 1H / off-hand).
+ * Crafted, BoE (auction house), PvP, Tier 0.5 and Reals-vendor items carry a `cat` so the rules in
+ * RULES (toggled under Settings) can hide them. Hidden items still show greyed out,
+ * and you can still tick them if one falls in your lap.
  */
 
 const GUIDE_URL = 'https://www.wowhead.com/forever/guide/classes/priest/shadow/bis-gear';
@@ -19,11 +19,13 @@ const RANKS = {
   Situational: { v: 1, label: 'Situational', cls: 'r-sit' },
 };
 
-const EXCLUDE = {
-  craft: 'Crafted',
-  boe:   'BoE world drop (AH)',
-  pvp:   'PvP reputation',
-};
+const RULES = [
+  { key: 'craft', label: 'No crafting',             short: 'Crafted',             desc: 'Hide items made with Tailoring, Leatherworking, Engineering or Enchanting.', def: true },
+  { key: 'boe',   label: 'No auction house',        short: 'BoE world drop (AH)', desc: 'Hide Bind-on-Equip world drops (the "of Shadow Wrath" pieces) that you would normally have to buy.', def: true },
+  { key: 'pvp',   label: 'No PvP',                  short: 'PvP reputation',      desc: 'Hide PvP reputation rewards (Warsong Gulch, Arathi Basin, Alterac Valley).', def: true },
+  { key: 't05',   label: 'No Tier 0.5 quest chain', short: 'Tier 0.5 chain',      desc: 'Hide the Virtuous set pieces from the long Tier 0.5 quest chain. Lord Valthalak drops stay: anyone in your group with the chain done can summon him.', def: false },
+  { key: 'reals', label: 'No Undermine Reals vendor', short: 'Reals vendor', desc: 'Hide items bought from Pix Xizzix with Tarnished Undermine Reals.', def: false },
+];
 
 // Paper-doll slots. `cap` = how many of this slot you wear.
 const SLOTS = [
@@ -61,9 +63,9 @@ const INSTANCES = {
               note: 'Long, expensive quest chain. Also unlocks summoning Lord Valthalak in UBRS.' },
   world:    { name: 'Open-world quests',       short: 'Quests', kind: 'quest' },
   dmf:      { name: 'Darkmoon Faire',          short: 'DMF',   kind: 'long', note: 'Turn in Darkmoon Faire tickets.' },
-  boe:      { name: 'World drops (BoE)',       short: 'BoE',   kind: 'excluded' },
-  crafted:  { name: 'Crafted',                 short: 'Craft', kind: 'excluded' },
-  pvp:      { name: 'PvP reputation',          short: 'PvP',   kind: 'excluded' },
+  boe:      { name: 'World drops (BoE)',       short: 'BoE',   kind: 'other', note: 'Bind-on-Equip: a lucky world drop or the auction house.' },
+  crafted:  { name: 'Crafted',                 short: 'Craft', kind: 'other', note: 'Craft it yourself or ask a guild crafter.' },
+  pvp:      { name: 'PvP reputation',          short: 'PvP',   kind: 'other', note: 'PvP reputation rewards (Horde factions).' },
 };
 
 // Bosses: npc id for Wowhead links, optional tags.
@@ -107,15 +109,15 @@ const BOSSES = {
  * inst – instance key when there's no boss (quests, T0.5, BoE, ...)
  * quest– { id, name } when it's a quest reward
  * cost – Tarnished Undermine Reals
- * ex   – exclusion reason key (EXCLUDE)
+ * cat  – source category that a rule in RULES can switch off (craft, boe, pvp, t05, reals)
  * note – short extra info
  */
 const ITEMS = [
   // HEAD
   { id: 22267,  slot: 'head', r: 'BiS',    name: "Spellweaver's Turban", boss: 'drakkisath' },
-  { id: 226957, slot: 'head', r: 'BiS',    name: 'Virtuous Cowl', inst: 't05' },
-  { id: 10250,  slot: 'head', r: 'Great',  name: "Master's Hat", inst: 'boe', ex: 'boe', note: 'of Shadow Wrath' },
-  { id: 10504,  slot: 'head', r: 'Good',   name: 'Green Lens', inst: 'crafted', ex: 'craft', note: 'Engineering' },
+  { id: 226957, slot: 'head', r: 'BiS',    name: 'Virtuous Cowl', inst: 't05', cat: 't05' },
+  { id: 10250,  slot: 'head', r: 'Great',  name: "Master's Hat", inst: 'boe', cat: 'boe', note: 'of Shadow Wrath' },
+  { id: 10504,  slot: 'head', r: 'Good',   name: 'Green Lens', inst: 'crafted', cat: 'craft', note: 'Engineering' },
   { id: 18727,  slot: 'head', r: 'Option', name: 'Crimson Felt Hat', boss: 'barthilas' },
   { id: 276877, slot: 'head', r: 'Option', name: 'Brewmancer Nightcap', boss: 'plugger' },
 
@@ -126,81 +128,81 @@ const ITEMS = [
   { id: 18691,  slot: 'neck', r: 'Good',  name: "Dark Advisor's Pendant", boss: 'vectus' },
 
   // SHOULDERS
-  { id: 226955, slot: 'shoulder', r: 'BiS',    name: 'Virtuous Epaulets', inst: 't05' },
-  { id: 19050,  slot: 'shoulder', r: 'BiS',    name: 'Mantle of the Timbermaw', inst: 'crafted', ex: 'craft', note: 'Tailoring' },
-  { id: 10253,  slot: 'shoulder', r: 'Good',   name: "Master's Mantle", inst: 'boe', ex: 'boe', note: 'of Shadow Wrath' },
-  { id: 14112,  slot: 'shoulder', r: 'Option', name: 'Felcloth Shoulders', inst: 'crafted', ex: 'craft', note: 'Tailoring' },
+  { id: 226955, slot: 'shoulder', r: 'BiS',    name: 'Virtuous Epaulets', inst: 't05', cat: 't05' },
+  { id: 19050,  slot: 'shoulder', r: 'BiS',    name: 'Mantle of the Timbermaw', inst: 'crafted', cat: 'craft', note: 'Tailoring' },
+  { id: 10253,  slot: 'shoulder', r: 'Good',   name: "Master's Mantle", inst: 'boe', cat: 'boe', note: 'of Shadow Wrath' },
+  { id: 14112,  slot: 'shoulder', r: 'Option', name: 'Felcloth Shoulders', inst: 'crafted', cat: 'craft', note: 'Tailoring' },
   { id: 18720,  slot: 'shoulder', r: 'Option', name: 'Shroud of the Nathrezim', boss: 'dathrohan' },
   { id: 18681,  slot: 'shoulder', r: 'Option', name: 'Burial Shawl', boss: 'scholotrash' },
 
   // BACK
-  { id: 272411, slot: 'back', r: 'BiS',   name: 'Arcanoweave Cloak', boss: 'pix', cost: 75 },
+  { id: 272411, slot: 'back', r: 'BiS',   name: 'Arcanoweave Cloak', boss: 'pix', cost: 75, cat: 'reals' },
   { id: 13386,  slot: 'back', r: 'Great', name: 'Archivist Cape', boss: 'galford' },
-  { id: 10249,  slot: 'back', r: 'Good',  name: "Master's Cloak", inst: 'boe', ex: 'boe', note: 'of Shadow Wrath' },
-  { id: 18510,  slot: 'back', r: 'Good',  name: 'Hide of the Wild', inst: 'crafted', ex: 'craft', note: 'Leatherworking' },
+  { id: 10249,  slot: 'back', r: 'Good',  name: "Master's Cloak", inst: 'boe', cat: 'boe', note: 'of Shadow Wrath' },
+  { id: 18510,  slot: 'back', r: 'Good',  name: 'Hide of the Wild', inst: 'crafted', cat: 'craft', note: 'Leatherworking' },
   { id: 18496,  slot: 'back', r: 'Good',  name: 'Heliotrope Cloak', boss: 'guards' },
   { id: 11623,  slot: 'back', r: 'Good',  name: 'Spritecaster Cape', boss: 'grebmar' },
 
   // CHEST
-  { id: 14136,  slot: 'chest', r: 'BiS',  name: 'Robe of Winter Night', inst: 'crafted', ex: 'craft', note: 'Tailoring' },
+  { id: 14136,  slot: 'chest', r: 'BiS',  name: 'Robe of Winter Night', inst: 'crafted', cat: 'craft', note: 'Tailoring' },
   { id: 280057, slot: 'chest', r: 'BiS',  name: 'Robes of Dark Summons', boss: 'impaan' },
   { id: 13314,  slot: 'chest', r: 'BiS',  name: "Alanna's Embrace", boss: 'ras', note: 'Rare drop' },
-  { id: 10246,  slot: 'chest', r: 'Good', name: "Master's Vest", inst: 'boe', ex: 'boe', note: 'of Shadow Wrath' },
+  { id: 10246,  slot: 'chest', r: 'Good', name: "Master's Vest", inst: 'boe', cat: 'boe', note: 'of Shadow Wrath' },
 
   // WRIST
   { id: 13409,  slot: 'wrist', r: 'BiS',   name: 'Tearfall Bracers', boss: 'unforgiven', note: 'Guide shows the "of Shadow Wrath" version' },
-  { id: 19596,  slot: 'wrist', r: 'Great', name: "Dryad's Wrist Bindings", inst: 'pvp', ex: 'pvp', note: 'Warsong Outriders Exalted' },
-  { id: 10248,  slot: 'wrist', r: 'Great', name: "Master's Bracers", inst: 'boe', ex: 'boe', note: 'of Shadow Wrath' },
-  { id: 254067, slot: 'wrist', r: 'Good',  name: 'Netherpearl Cuffs', inst: 'crafted', ex: 'craft', note: 'Tailoring' },
+  { id: 19596,  slot: 'wrist', r: 'Great', name: "Dryad's Wrist Bindings", inst: 'pvp', cat: 'pvp', note: 'Warsong Outriders Exalted' },
+  { id: 10248,  slot: 'wrist', r: 'Great', name: "Master's Bracers", inst: 'boe', cat: 'boe', note: 'of Shadow Wrath' },
+  { id: 254067, slot: 'wrist', r: 'Good',  name: 'Netherpearl Cuffs', inst: 'crafted', cat: 'craft', note: 'Tailoring' },
   { id: 18497,  slot: 'wrist', r: 'Good',  name: 'Sublime Wristguards', boss: 'slipkik' },
 
   // HANDS
-  { id: 14146,  slot: 'hands', r: 'BiS',    name: 'Gloves of Spell Mastery', inst: 'crafted', ex: 'craft', note: 'Tailoring' },
-  { id: 18407,  slot: 'hands', r: 'Great',  name: 'Felcloth Gloves', inst: 'crafted', ex: 'craft', note: 'Tailoring' },
-  { id: 10251,  slot: 'hands', r: 'Good',   name: "Master's Gloves", inst: 'boe', ex: 'boe', note: 'of Shadow Wrath' },
+  { id: 14146,  slot: 'hands', r: 'BiS',    name: 'Gloves of Spell Mastery', inst: 'crafted', cat: 'craft', note: 'Tailoring' },
+  { id: 18407,  slot: 'hands', r: 'Great',  name: 'Felcloth Gloves', inst: 'crafted', cat: 'craft', note: 'Tailoring' },
+  { id: 10251,  slot: 'hands', r: 'Good',   name: "Master's Gloves", inst: 'boe', cat: 'boe', note: 'of Shadow Wrath' },
   { id: 13253,  slot: 'hands', r: 'Option', name: 'Hands of Power', boss: 'zigris' },
 
   // WAIST
-  { id: 18405,  slot: 'waist', r: 'BiS',    name: 'Belt of the Archmage', inst: 'crafted', ex: 'craft', note: 'Tailoring' },
-  { id: 10255,  slot: 'waist', r: 'Great',  name: "Master's Belt", inst: 'boe', ex: 'boe', note: 'of Shadow Wrath' },
-  { id: 20163,  slot: 'waist', r: 'Great',  name: "Defiler's Cloth Girdle", inst: 'pvp', ex: 'pvp', note: 'The Defilers Honored' },
+  { id: 18405,  slot: 'waist', r: 'BiS',    name: 'Belt of the Archmage', inst: 'crafted', cat: 'craft', note: 'Tailoring' },
+  { id: 10255,  slot: 'waist', r: 'Great',  name: "Master's Belt", inst: 'boe', cat: 'boe', note: 'of Shadow Wrath' },
+  { id: 20163,  slot: 'waist', r: 'Great',  name: "Defiler's Cloth Girdle", inst: 'pvp', cat: 'pvp', note: 'The Defilers Honored' },
   { id: 11662,  slot: 'waist', r: 'Good',   name: "Ban'thok Sash", boss: 'okthor' },
-  { id: 272393, slot: 'waist', r: 'Good',   name: "Magician's Cord", boss: 'pix', cost: 100 },
-  { id: 254087, slot: 'waist', r: 'Option', name: 'Black Waistcord', inst: 'crafted', ex: 'craft', note: 'Tailoring' },
+  { id: 272393, slot: 'waist', r: 'Good',   name: "Magician's Cord", boss: 'pix', cost: 100, cat: 'reals' },
+  { id: 254087, slot: 'waist', r: 'Option', name: 'Black Waistcord', inst: 'crafted', cat: 'craft', note: 'Tailoring' },
 
   // LEGS
-  { id: 10252,  slot: 'legs', r: 'BiS',    name: "Master's Leggings", inst: 'boe', ex: 'boe', note: 'of Shadow Wrath' },
+  { id: 10252,  slot: 'legs', r: 'BiS',    name: "Master's Leggings", inst: 'boe', cat: 'boe', note: 'of Shadow Wrath' },
   { id: 22342,  slot: 'legs', r: 'Great',  name: 'Leggings of Torment', boss: 'valthalak' },
   { id: 13170,  slot: 'legs', r: 'Good',   name: 'Skyshroud Leggings', boss: 'omokk' },
-  { id: 226956, slot: 'legs', r: 'Option', name: 'Virtuous Leggings', inst: 't05' },
+  { id: 226956, slot: 'legs', r: 'Option', name: 'Virtuous Leggings', inst: 't05', cat: 't05' },
 
   // FEET
-  { id: 10247,  slot: 'feet', r: 'BiS',    name: "Master's Boots", inst: 'boe', ex: 'boe', note: 'of Shadow Wrath' },
-  { id: 226959, slot: 'feet', r: 'Great',  name: 'Virtuous Slippers', inst: 't05' },
+  { id: 10247,  slot: 'feet', r: 'BiS',    name: "Master's Boots", inst: 'boe', cat: 'boe', note: 'of Shadow Wrath' },
+  { id: 226959, slot: 'feet', r: 'Great',  name: 'Virtuous Slippers', inst: 't05', cat: 't05' },
   { id: 11822,  slot: 'feet', r: 'Good',   name: 'Omnicast Boots', boss: 'argelmach' },
-  { id: 275606, slot: 'feet', r: 'Option', name: 'Venomspew Footpads', inst: 'crafted', ex: 'craft', note: 'Tailoring' },
-  { id: 254113, slot: 'feet', r: 'Option', name: 'Black Sandals', inst: 'crafted', ex: 'craft', note: 'Tailoring' },
+  { id: 275606, slot: 'feet', r: 'Option', name: 'Venomspew Footpads', inst: 'crafted', cat: 'craft', note: 'Tailoring' },
+  { id: 254113, slot: 'feet', r: 'Option', name: 'Black Sandals', inst: 'crafted', cat: 'craft', note: 'Tailoring' },
   { id: 18102,  slot: 'feet', r: 'Option', name: 'Dragonrider Boots', boss: 'rend' },
 
   // RINGS (wear 2)
-  { id: 21563,  slot: 'ring', r: 'BiS',    name: "Don Rodrigo's Band", inst: 'pvp', ex: 'pvp', note: 'Frostwolf Clan Exalted' },
+  { id: 21563,  slot: 'ring', r: 'BiS',    name: "Don Rodrigo's Band", inst: 'pvp', cat: 'pvp', note: 'Frostwolf Clan Exalted' },
   { id: 12545,  slot: 'ring', r: 'BiS',    name: 'Eye of Orgrimmar', boss: 'emperor', quest: { id: 4004, name: 'The Princess Saved?' }, note: 'Horde quest reward' },
   { id: 22339,  slot: 'ring', r: 'BiS',    name: 'Rune Band of Wizardry', boss: 'valthalak' },
   { id: 22433,  slot: 'ring', r: 'Great',  name: "Don Mauricio's Band of Domination", boss: 'gandling' },
   { id: 11934,  slot: 'ring', r: 'Good',   name: "Emperor's Seal", boss: 'emperor' },
-  { id: 272406, slot: 'ring', r: 'Good',   name: "Channeler's Ring", boss: 'pix', cost: 75 },
-  { id: 13001,  slot: 'ring', r: 'Option', name: "Maiden's Circle", inst: 'boe', ex: 'boe' },
+  { id: 272406, slot: 'ring', r: 'Good',   name: "Channeler's Ring", boss: 'pix', cost: 75, cat: 'reals' },
+  { id: 13001,  slot: 'ring', r: 'Option', name: "Maiden's Circle", inst: 'boe', cat: 'boe' },
 
   // TRINKETS (wear 2)
-  { id: 272438, slot: 'trinket', r: 'BiS',   name: 'Weakness Analyzer', boss: 'pix', cost: 125 },
+  { id: 272438, slot: 'trinket', r: 'BiS',   name: 'Weakness Analyzer', boss: 'pix', cost: 125, cat: 'reals' },
   { id: 13968,  slot: 'trinket', r: 'BiS',   name: 'Eye of the Beast', boss: 'rend', quest: { id: 4974, name: 'For The Horde!' }, note: 'Horde quest reward' },
   { id: 12930,  slot: 'trinket', r: 'Great', name: 'Briarwood Reed', boss: 'jed' },
   { id: 270225, slot: 'trinket', r: 'Great', name: 'Jewel of the Guard Captain', inst: 'world', quest: { id: 7862, name: 'Job Opening: Guard Captain of Revantusk Village' }, note: 'The Hinterlands (Horde)' },
-  { id: 249469, slot: 'trinket', r: 'Option', name: 'Frozen Heart of the Mountain', inst: 'crafted', ex: 'craft', note: 'Enchanting' },
+  { id: 249469, slot: 'trinket', r: 'Option', name: 'Frozen Heart of the Mountain', inst: 'crafted', cat: 'craft', note: 'Enchanting' },
   { id: 19812,  slot: 'trinket', r: 'Situational', name: 'Rune of the Dawn', inst: 'world', quest: { id: 5213, name: 'The Active Agent' }, note: 'Vs. Undead (Strat / Scholo)' },
 
   // 2H WEAPON
-  { id: 20069,  slot: 'weapon', r: 'BiS',   name: 'Ironbark Staff', inst: 'pvp', ex: 'pvp', note: 'The Defilers Exalted' },
+  { id: 20069,  slot: 'weapon', r: 'BiS',   name: 'Ironbark Staff', inst: 'pvp', cat: 'pvp', note: 'The Defilers Exalted' },
   { id: 13937,  slot: 'weapon', r: 'Great', name: "Headmaster's Charge", boss: 'gandling', note: 'Rare drop' },
   { id: 280023, slot: 'weapon', r: 'Great', name: "Nanaya's Control Spire", boss: 'nanaya' },
   { id: 18534,  slot: 'weapon', r: 'Great', name: 'Rod of the Ogre Magi', boss: 'mizzle' },
@@ -209,7 +211,7 @@ const ITEMS = [
 
   // WAND
   { id: 13396,  slot: 'wand', r: 'BiS',    name: "Skul's Ghastly Touch", boss: 'skul' },
-  { id: 15283,  slot: 'wand', r: 'Great',  name: 'Lunar Wand', inst: 'boe', ex: 'boe' },
+  { id: 15283,  slot: 'wand', r: 'Great',  name: 'Lunar Wand', inst: 'boe', cat: 'boe' },
   { id: 13938,  slot: 'wand', r: 'Good',   name: 'Bonecreeper Stylus', boss: 'gandling' },
   { id: 275837, slot: 'wand', r: 'Option', name: "Felflick's Fire Flicker", inst: 'world', quest: { id: 96322, name: 'A Revenge Now Bitter' } },
   { id: 20082,  slot: 'wand', r: 'Option', name: 'Woestave', inst: 'world', quest: { id: 8257, name: 'Blood of Morphaz' } },

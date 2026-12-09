@@ -25,6 +25,7 @@
       enchants: {}, raid: { day: 5, time: '20:00' },
       checklist: DEFAULT_RAID_CHECKLIST.map((t, i) => ({ id: 'd' + i, t, done: false })),
       notes: '', custom: [], showSide: false,
+      rules: Object.fromEntries(RULES.map(r => [r.key, r.def])),
     };
   }
   function migrate(s) {
@@ -35,6 +36,8 @@
     if (!Array.isArray(out.custom)) out.custom = [];
     if (!Array.isArray(out.checklist)) out.checklist = d.checklist;
     if (!out.raid || typeof out.raid !== 'object') out.raid = d.raid;
+    out.rules = { ...d.rules, ...(out.rules && typeof out.rules === 'object' ? out.rules : {}) };
+    for (const r of RULES) out.rules[r.key] = !!out.rules[r.key];
     out.reals = Math.max(0, parseInt(out.reals, 10) || 0);
     out.updatedAt = Number(out.updatedAt) || 0;
     return out;
@@ -63,7 +66,14 @@
   const rankV = it => (RANKS[it.r] || RANKS.Option).v;
   const isOwned = it => !!S.have[it.id];
   const isSkipped = it => !!S.skip[it.id];
-  const isPursuable = it => !it.ex && !isSkipped(it);
+  const RULE_BY_KEY = Object.fromEntries(RULES.map(r => [r.key, r]));
+  const isExcluded = it => !!(it.cat && S.rules[it.cat]);
+  const isPursuable = it => !isExcluded(it) && !isSkipped(it);
+  const activeRules = () => RULES.filter(r => S.rules[r.key]);
+  function rulesSummary() {
+    const on = activeRules().map(r => r.label.replace(/^No /, '').replace(/ quest chain$/, ''));
+    return on.length ? 'No ' + on.join(', no ') : 'All sources allowed';
+  }
   const quality = it => it.custom ? (it.q ?? 1) : ((META.item[it.id] || {}).q ?? 1);
   const iconOf = it => it.custom ? (it.icon || 'inv_misc_questionmark') : ((META.item[it.id] || {}).i || 'inv_misc_questionmark');
   const linkOf = it => it.custom ? (it.wh ? `${WOWHEAD}/item=${it.wh}` : null) : `${WOWHEAD}/item=${it.id}`;
@@ -100,7 +110,7 @@
   function itemStatus(it, inf) {
     if (inf.equipped.includes(it)) return ['equipped', 'Equipped'];
     if (isOwned(it)) return ['bags', 'In bags'];
-    if (it.ex) return ['excluded', EXCLUDE[it.ex]];
+    if (isExcluded(it)) return ['excluded', RULE_BY_KEY[it.cat].short];
     if (isSkipped(it)) return ['skipped', 'Skipped'];
     if (inf.upgrades.includes(it)) return ['upgrade', 'Upgrade'];
     if (inf.sidegrades.includes(it)) return ['sidegrade', 'Sidegrade'];
@@ -247,13 +257,13 @@
     return `
     <div class="char-layout">
       <section class="frame">
-        <div class="frame-title">${esc(S.charName)}<small>Click a slot to see your options</small></div>
+        <div class="frame-title">${esc(S.charName)}<small>Click a slot to see your options · <a href="#settings" data-act="tab" data-tab="settings" class="rules-link">${esc(rulesSummary())}</a></small></div>
         <div class="doll">
           <div class="col left">${left.map(k => dollSlot(infos[k], 0, 'left')).join('')}</div>
           <div class="doll-center">
             <div class="stat"><b>${p.done}/${p.total}</b><span>Slots at best</span></div>
             <div class="stat"><b>${p.ups}</b><span>Upgrades to chase</span></div>
-            <div class="stat"><b>${realsNeed ? `${S.reals}/${realsNeed}` : '✓'}</b><span>Undermine Reals</span></div>
+            ${S.rules.reals ? '' : `<div class="stat"><b>${realsNeed ? `${S.reals}/${realsNeed}` : '✓'}</b><span>Undermine Reals</span></div>`}
             <div class="stat next"><b>${top ? esc(top.inst.name) : 'All done!'}</b><span>${top ? `Best next run · ${plural(top.ups, 'upgrade')}` : 'Nothing left to farm'}</span></div>
             <div class="legend"><span><i class="pip ok">✓</i>Best you can get</span><span><i class="pip up">▲</i>Upgrade available</span></div>
           </div>
@@ -278,7 +288,7 @@
   function itemRow(it, inf) {
     const [st, label] = itemStatus(it, inf);
     const owned = isOwned(it);
-    const skipBtn = (!it.ex && !owned)
+    const skipBtn = (!isExcluded(it) && !owned)
       ? `<button class="btn dark sm" data-act="skip" data-id="${esc(it.id)}" title="${isSkipped(it) ? 'Put back on your list' : "Not going for this one (too hard, don't want it…)"}">${isSkipped(it) ? 'Unskip' : 'Skip'}</button>` : '';
     const delBtn = it.custom ? `<button class="btn dark sm" data-act="delcustom" data-id="${esc(it.id)}" title="Remove custom item">Remove</button>` : '';
     return `<div class="irow st-${st}">
@@ -296,16 +306,18 @@
 
   function renderSlotPanel(inf) {
     const s = SLOT_BY_KEY[inf.key];
-    const main = inf.items.filter(i => !i.ex || isOwned(i)).sort(byRank);
-    const excluded = inf.items.filter(i => i.ex && !isOwned(i)).sort(byRank);
+    const main = inf.items.filter(i => !isExcluded(i) || isOwned(i)).sort(byRank);
+    const excluded = inf.items.filter(i => isExcluded(i) && !isOwned(i)).sort(byRank);
+    const catsIn = list => [...new Set(list.map(i => RULE_BY_KEY[i.cat].short))];
     const allDone = inf.done === inf.cap;
     const verdict = allDone
       ? `<span class="verdict ok">✓ Best you can get</span>`
       : `<span class="verdict up">▲ ${plural(inf.upgrades.length, 'upgrade')} to chase</span>`;
     const capNote = inf.cap > 1 ? `You wear two, so the two best items you own are equipped. ` : '';
     let hint = `${capNote}Tick ✓ when you get an item. Hover a name for the Wowhead tooltip.`;
-    if (allDone && inf.items.some(i => i.ex && rankV(i) > inf.worst)) {
-      hint = `${capNote}Anything better here is crafted, from the AH or PvP, so this is as good as it gets under your rules.`;
+    const betterHidden = excluded.filter(i => rankV(i) > inf.worst);
+    if (allDone && betterHidden.length) {
+      hint = `${capNote}Anything better here is hidden by your rules (${esc(catsIn(betterHidden).join(', '))}), so this is as good as it gets. You can change the rules under Settings.`;
     }
     return `
     <section class="frame" style="padding:0 16px 16px">
@@ -313,13 +325,13 @@
       <div class="panel-head"><h2>${esc(s.name)}</h2>${verdict}</div>
       <p class="hint">${hint}</p>
       ${main.map(it => itemRow(it, inf)).join('') || '<p class="empty-note">No options on your path for this slot.</p>'}
-      ${excluded.length ? `<details class="fold"><summary>Not on your path: crafted / AH / PvP (${excluded.length})</summary><div>
-        <p class="hint">Hidden because of your rules (no crafting, AH or PvP). If one comes your way anyway, tick it.</p>
+      ${excluded.length ? `<details class="fold"><summary>Hidden by your rules: ${esc(catsIn(excluded).join(' / '))} (${excluded.length})</summary><div>
+        <p class="hint">Your rules: ${esc(rulesSummary())}. Change them under Settings. If one of these comes your way anyway, tick it.</p>
         ${excluded.map(it => itemRow(it, inf)).join('')}</div></details>` : ''}
       <details class="fold"><summary>Add your own item (raid loot, etc.)</summary><div>
         <form class="addform" data-form="custom">
           <label class="full">Item name<input type="text" name="name" required maxlength="60" placeholder="e.g. Robe of Volatile Power"></label>
-          <label>Wowhead item ID (optional)<input type="number" name="wh" min="1" placeholder="e.g. 19145"></label>
+          <label>Wowhead item ID (optional)<input type="number" name="wh" min="1" placeholder="number in the Wowhead link"></label>
           <label>Rank<select name="r">${Object.keys(RANKS).map(r => `<option ${r === 'BiS' ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
           <label>Where (dungeon / raid)<input type="text" name="instName" maxlength="40" placeholder="e.g. Molten Core"></label>
           <label>Boss<input type="text" name="bossName" maxlength="40" placeholder="e.g. Baron Geddon"></label>
@@ -399,10 +411,11 @@
     others.sort((a, b) => (kindOrder[a.inst.kind] ?? 9) - (kindOrder[b.inst.kind] ?? 9));
     const active = new Set(groups.map(g => g.key));
     const cleared = Object.entries(INSTANCES).filter(([k, v]) => v.kind === 'dungeon' && !active.has(k)).map(([, v]) => v.name);
-    const pixDone = !active.has('pix');
+    const pixDone = !active.has('pix') && !S.rules.reals;
     return `
       <div class="plan-bar">
-        <p>Every upgrade still open for you, grouped by where it drops, with the best runs first. Tick ✓ when it drops and it disappears from here.</p>
+        <p>Every upgrade still open for you, grouped by where it drops, with the best runs first. Tick ✓ when it drops and it disappears from here.<br>
+          <span class="rules-line">Your rules: ${esc(rulesSummary())} · <a href="#settings" data-act="tab" data-tab="settings">change</a></span></p>
         <button class="toggle" data-act="toggleside"><span class="check ${S.showSide ? 'on' : ''}">✓</span> Show sidegrades</button>
       </div>
       ${dungeons.length ? `<div class="cards">${dungeons.map(groupCard).join('')}</div>` : '<p class="empty-note">No dungeon upgrades left. Time to raid!</p>'}
@@ -616,8 +629,25 @@
       <p class="fineprint">The token stays in this browser only. It is never part of the website or the gist.</p>`;
   }
 
+  function rulesCard() {
+    return `<section class="frame">
+        <div class="frame-title">Your rules<small>Which gear sources to leave out</small></div>
+        ${RULES.map(r => {
+          const on = !!S.rules[r.key];
+          const n = ITEMS.filter(i => i.cat === r.key).length;
+          return `<button class="rule" data-act="rule" data-key="${r.key}" role="switch" aria-checked="${on}">
+            <span class="check ${on ? 'on' : ''}">✓</span>
+            <b>${esc(r.label)}</b>
+            <small>${esc(r.desc)} (${plural(n, 'item')} in the guide.)</small>
+          </button>`;
+        }).join('')}
+        <p class="fineprint" style="margin-top:10px">Hidden items stay visible per slot, greyed out under "Hidden by your rules". Items you already own always count.</p>
+      </section>`;
+  }
+
   function renderSettings() {
     return `<div class="settings">
+      ${rulesCard()}
       <section class="frame">
         <div class="frame-title">Cloud sync<small>Same progress on every computer</small></div>
         <div id="syncBox">${syncBoxInner()}</div>
@@ -638,7 +668,7 @@
       <section class="frame">
         <div class="frame-title">About<small>Where the data comes from</small></div>
         <p>Gear list from the <a href="${GUIDE_URL}" target="_blank" rel="noopener">Wowhead Shadow Priest BiS guide for WoW: Forever</a> by Jereico (Phase 1, updated 2026/12/08).</p>
-        <p>Filtered for you: Undead (Horde), 2H staff (no one-handers or off-hands), no crafting, no auction house, no PvP. Those items are still listed per slot under "Not on your path", greyed out.</p>
+        <p>Always filtered for you: Undead (Horde) quests and reputations, and a 2H staff (no one-handers or off-hands). Your rules on top of that: ${esc(rulesSummary())}.</p>
         <p>Started with: Felcloth Shoulders and Hands of Power.</p>
         <div class="row"><button class="btn dark" data-act="reset">Reset all progress</button></div>
       </section>
@@ -747,6 +777,20 @@
       commit();
     },
     toggleside() { S.showSide = !S.showSide; commit(); },
+    rule(b) {
+      const r = RULE_BY_KEY[b.dataset.key];
+      if (!r) return;
+      const before = progress();
+      S.rules[r.key] = !S.rules[r.key];
+      commit();
+      const after = progress();
+      const n = ITEMS.filter(i => i.cat === r.key && !isOwned(i)).length;
+      const diff = after.ups - before.ups;
+      const change = diff ? ` Upgrades to chase: ${before.ups} → ${after.ups}.` : '';
+      toast(S.rules[r.key]
+        ? `<b>${esc(r.label)}</b> is on: ${plural(n, 'item')} hidden.${change}`
+        : `<b>${esc(r.label)}</b> is off: ${plural(n, 'item')} back on your list.${change}`);
+    },
     cl(b) { const x = S.checklist.find(c => c.id === b.dataset.id); if (x) { x.done = !x.done; commit(); } },
     cldel(b) { S.checklist = S.checklist.filter(c => c.id !== b.dataset.id); commit(); },
     clreset() { S.checklist.forEach(c => { c.done = false; }); commit(); },
