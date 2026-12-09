@@ -1,22 +1,76 @@
 rules_version = '2';
-// Paste this into Firebase console → Firestore Database → Rules, then Publish.
-// Layout: users/{uid}/characters/{charId}. Each signed-in account can only read and
-// change its own characters. Guild rules (shared wishes, approvals) come later.
+// Paste this whole file in the Firebase console: Firestore Database -> Rules -> Publish.
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isOwner(uid) {
-      return request.auth != null && request.auth.uid == uid;
-    }
+    function signedIn() { return request.auth != null; }
+    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+    function validName(n, max) { return n is string && n.size() > 0 && n.size() <= max; }
 
+    // Your own characters and settings: only you.
     match /users/{uid} {
       allow read, write: if isOwner(uid);
-
       match /characters/{charId} {
         allow read, delete: if isOwner(uid);
         allow create, update: if isOwner(uid)
           && request.resource.data.data is string
           && request.resource.data.data.size() < 500000
           && request.resource.data.updatedAt is number;
+      }
+    }
+
+    // Guilds. Status of a member: pending (asked to join), member, officer, owner (guild leader).
+    match /guilds/{gid} {
+      function guildDoc() { return /databases/$(database)/documents/guilds/$(gid); }
+      function memberDoc(uid) { return /databases/$(database)/documents/guilds/$(gid)/members/$(uid); }
+      function inviteDoc() { return /databases/$(database)/documents/guilds/$(gid)/secret/invite; }
+      function isLeader() { return signedIn() && exists(guildDoc()) && get(guildDoc()).data.owner == request.auth.uid; }
+      function myStatus() { return get(memberDoc(request.auth.uid)).data.status; }
+      function isMember() { return signedIn() && exists(memberDoc(request.auth.uid)) && myStatus() in ['member', 'officer', 'owner']; }
+      function isOfficer() { return signedIn() && exists(memberDoc(request.auth.uid)) && myStatus() in ['officer', 'owner']; }
+      function guildFields(d) { return validName(d.name, 40) && d.keys().hasOnly(['name', 'owner', 'createdAt']); }
+
+      // Anyone signed in who has the link may see the guild name (for the invite page).
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.owner == request.auth.uid && guildFields(request.resource.data);
+      allow update: if isLeader() && request.resource.data.owner == resource.data.owner && guildFields(request.resource.data);
+      allow delete: if isLeader();
+
+      // The invite code: only the leader and officers.
+      match /secret/{doc} {
+        allow read, write: if isLeader() || isOfficer();
+      }
+
+      match /members/{mid} {
+        function memberFields(d) { return validName(d.name, 24) && d.keys().hasOnly(['name', 'status', 'code', 'joinedAt']); }
+        allow read: if isOwner(mid) || isMember();
+        // Join request with the right invite code, or the leader adding themself.
+        allow create: if isOwner(mid) && memberFields(request.resource.data) && (
+          (request.resource.data.status == 'pending'
+            && exists(inviteDoc())
+            && request.resource.data.code == get(inviteDoc()).data.code)
+          || (request.resource.data.status == 'owner' && isLeader()));
+        allow update: if memberFields(request.resource.data) && (
+          // rename yourself, status stays the same
+          (isOwner(mid) && request.resource.data.status == resource.data.status)
+          // the leader approves, promotes and demotes
+          || (isLeader() && !isOwner(mid) && resource.data.status != 'owner' && request.resource.data.status in ['member', 'officer'])
+          // officers approve join requests
+          || (isOfficer() && resource.data.status == 'pending' && request.resource.data.status == 'member'));
+        allow delete: if isOwner(mid)
+          || (isLeader() && resource.data.status != 'owner')
+          || (isOfficer() && resource.data.status in ['pending', 'member']);
+      }
+
+      // What each character needs, shared with the guild. Document id: {uid}_{characterId}.
+      match /chars/{cid} {
+        allow read: if isMember();
+        allow create, update: if isMember()
+          && request.resource.data.uid == request.auth.uid
+          && cid == request.auth.uid + '_' + request.resource.data.charId
+          && validName(request.resource.data.name, 24)
+          && request.resource.data.needs is list && request.resource.data.needs.size() <= 500
+          && request.resource.data.wish is list && request.resource.data.wish.size() <= 300;
+        allow delete: if (signedIn() && cid.matches(request.auth.uid + '_.*')) || isOfficer();
       }
     }
   }

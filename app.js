@@ -1,110 +1,201 @@
-/* Shadow Priest BiS Tracker — app logic (no build step, no dependencies) */
+/* Guild BiS Tracker (WoW: Forever) — app logic. No build step, no dependencies. */
 'use strict';
 (() => {
-  const LS_KEY = 'spbis.state.v1';
-  const LS_OLD_SYNC = 'spbis.sync.v1'; // old GitHub-token sync, removed
+  const LS = 'gbis.v2';
+  const LS_V1 = 'spbis.state.v1';        // single Shadow Priest tracker (before characters)
+  const LS_OLD_SYNC = 'spbis.sync.v1';   // old GitHub-token sync, removed
   const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   const RAID_LENGTH_MS = 3.5 * 3600e3;
   const ICON = (name, size = 'large') => `https://wow.zamimg.com/images/wow/icons/${size}/${name}.jpg`;
-  const ORDER = new Map(ITEMS.map((it, i) => [String(it.id), i]));
   const SLOT_BY_KEY = Object.fromEntries(SLOTS.map(s => [s.key, s]));
   const REAL_ICON = (META.currency && META.currency[3469] && META.currency[3469].i) || 'inv_misc_coin_16';
+  const CAT_OF = { craft: 'craft', boe: 'boe', pvp: 'pvp', t05: 't05', reals: 'reals' };
+  const RULE_BY_KEY = Object.fromEntries(RULES.map(r => [r.key, r]));
+  const STATUS_LABEL = { owner: 'Guild leader', officer: 'Officer', member: 'Member', pending: 'Waiting for approval' };
 
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const obj = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+  const uidShort = () => Math.random().toString(36).slice(2, 8);
 
-  /* ================= state ================= */
-  function defaultState() {
-    const have = {};
-    STARTING_GEAR.forEach(id => { have[id] = true; });
-    return {
-      v: 1, updatedAt: 0,
-      charName: 'Shadow Priest',
-      have, skip: {}, runs: {}, reals: 0,
-      enchants: {}, raid: { day: 5, time: '20:00' },
-      checklist: DEFAULT_RAID_CHECKLIST.map((t, i) => ({ id: 'd' + i, t, done: false })),
-      notes: '', custom: [], showSide: false,
-      rules: Object.fromEntries(RULES.map(r => [r.key, r.def])),
+  // First source per item across all specs: the guild page needs to know where an item drops.
+  const ITEM_SRC = new Map();
+  for (const sp of Object.values(SPECS)) for (const i of sp.items) if (!ITEM_SRC.has(i.id)) ITEM_SRC.set(i.id, i.src);
+
+  /* ================= specs & characters ================= */
+  const specKey = c => `${c.cls}-${c.spec}`;
+  const specsOf = cls => Object.keys(SPECS).filter(k => SPECS[k].cls === cls).map(k => k.slice(cls.length + 1));
+  const specLabel = (cls, spec) => (SPECS[`${cls}-${spec}`] || {}).spec || spec;
+  const factionOf = c => RACES[c.race].faction;
+  const rangedName = c => CLASSES[c.cls].ranged;
+
+  function defaultWeapon(cls, spec) {
+    if (CLASSES[cls].no2h) return '1h';
+    const items = (SPECS[`${cls}-${spec}`] || { items: [] }).items;
+    const best = k => Math.max(0, ...items.filter(i => i.slot === k).map(i => RANKS[i.r].v));
+    if (!items.some(i => i.slot === 'twohand')) return '1h';
+    return best('twohand') >= best('mainhand') ? '2h' : '1h';
+  }
+  function defaultChecklist(cls) {
+    return DEFAULT_RAID_CHECKLIST.concat(CLASS_CHECKLIST[cls] || []).map((t, i) => ({ id: 'd' + i, t, done: false }));
+  }
+
+  function migrateChar(s, id) {
+    s = obj(s);
+    const legacy = !s.cls && ('charName' in s || 'have' in s); // the single Shadow Priest tracker
+    const cls = CLASSES[s.cls] ? s.cls : (legacy ? 'priest' : 'warrior');
+    const c = {
+      v: 2,
+      id: String(s.id || id),
+      updatedAt: Number(s.updatedAt) || 0,
+      name: String(s.name || s.charName || 'Adventurer').trim().slice(0, 24) || 'Adventurer',
+      race: RACES[s.race] ? s.race : (legacy ? 'undead' : Object.keys(RACES).find(r => RACES[r].classes.includes(cls))),
+      cls,
+      spec: s.spec,
+      weapon: s.weapon,
+      have: obj(s.have), skip: obj(s.skip), wish: obj(s.wish), runs: obj(s.runs), enchants: obj(s.enchants),
+      reals: Math.max(0, parseInt(s.reals, 10) || 0),
+      checklist: Array.isArray(s.checklist) ? s.checklist.filter(x => x && x.id && x.t) : defaultChecklist(cls),
+      notes: String(s.notes || ''),
+      custom: Array.isArray(s.custom) ? s.custom.filter(x => x && x.id && x.name) : [],
+      showSide: !!s.showSide,
+      rules: {},
     };
+    if (!SPECS[specKey(c)]) c.spec = legacy ? 'shadow' : specsOf(cls)[0];
+    if (c.weapon !== '1h' && c.weapon !== '2h') c.weapon = legacy ? '2h' : defaultWeapon(c.cls, c.spec);
+    if (CLASSES[cls].no2h) c.weapon = '1h';
+    const r = obj(s.rules);
+    for (const rule of RULES) c.rules[rule.key] = rule.key in r ? !!r[rule.key] : rule.def;
+    // the old tracker called the staff slot "weapon" and the wand slot "wand"
+    for (const x of c.custom) { if (x.slot === 'weapon') x.slot = 'twohand'; if (x.slot === 'wand') x.slot = 'ranged'; }
+    return c;
   }
-  function migrate(s) {
-    const d = defaultState();
-    if (!s || typeof s !== 'object') return d;
-    const out = { ...d, ...s };
-    for (const k of ['have', 'skip', 'runs', 'enchants']) if (!out[k] || typeof out[k] !== 'object') out[k] = {};
-    if (!Array.isArray(out.custom)) out.custom = [];
-    if (!Array.isArray(out.checklist)) out.checklist = d.checklist;
-    if (!out.raid || typeof out.raid !== 'object') out.raid = d.raid;
-    out.rules = { ...d.rules, ...(out.rules && typeof out.rules === 'object' ? out.rules : {}) };
-    for (const r of RULES) out.rules[r.key] = !!out.rules[r.key];
-    out.reals = Math.max(0, parseInt(out.reals, 10) || 0);
-    out.updatedAt = Number(out.updatedAt) || 0;
-    return out;
+  function newChar({ name, race, cls, spec, weapon }) {
+    const id = 'c' + Date.now().toString(36) + uidShort();
+    return migrateChar({ id, name, race, cls, spec, weapon: weapon || defaultWeapon(cls, spec), updatedAt: Date.now() }, id);
   }
-  let S;
-  try { S = migrate(JSON.parse(localStorage.getItem(LS_KEY))); } catch { S = defaultState(); }
+
+  /* ================= local store ================= */
+  function emptyStore() {
+    return { v: 2, active: null, chars: {}, prefs: { raid: { day: 5, time: '20:00' }, updatedAt: 0 }, owner: null, synced: {} };
+  }
+  function migrateStore(s) {
+    const st = emptyStore();
+    s = obj(s);
+    for (const [id, c] of Object.entries(obj(s.chars))) st.chars[id] = migrateChar(c, id);
+    const p = obj(s.prefs);
+    const raid = obj(p.raid);
+    st.prefs = { raid: { day: Number.isInteger(Number(raid.day)) ? Number(raid.day) % 7 : 5, time: /^\d\d:\d\d$/.test(raid.time) ? raid.time : '20:00' }, updatedAt: Number(p.updatedAt) || 0 };
+    st.owner = s.owner || null;
+    st.synced = obj(s.synced);
+    st.active = st.chars[s.active] ? s.active : (Object.keys(st.chars)[0] || null);
+    return st;
+  }
+  function loadStore() {
+    try {
+      const raw = localStorage.getItem(LS);
+      if (raw) return migrateStore(JSON.parse(raw));
+    } catch { /* fall through */ }
+    const st = emptyStore();
+    try { // bring over the single-character tracker
+      const v1 = JSON.parse(localStorage.getItem(LS_V1));
+      if (v1 && typeof v1 === 'object') {
+        st.chars.main = migrateChar(v1, 'main');
+        st.active = 'main';
+        if (v1.raid) st.prefs.raid = { day: Number(v1.raid.day) % 7 || 0, time: v1.raid.time || '20:00' };
+        st.prefs.updatedAt = Number(v1.updatedAt) || 0;
+      }
+    } catch { /* ignore */ }
+    return st;
+  }
+  let L = loadStore();
+  let C = L.chars[L.active] || null;
+  const syncCur = () => { if (!L.chars[L.active]) L.active = Object.keys(L.chars)[0] || null; C = L.chars[L.active] || null; };
 
   const UI = {
-    tab: ['character', 'plan', 'raid', 'settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'character',
+    tab: ['character', 'plan', 'raid', 'guild', 'settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'character',
     slot: 'head',
+    join: null,          // { gid, code, name } from an invite link
+    gfilter: 'all',
+    gwish: false,
+    addChar: false,
   };
+  const jm = location.hash.match(/^#join=([A-Za-z0-9]+)\.([A-Za-z0-9]+)$/);
+  if (jm) { UI.join = { gid: jm[1], code: jm[2], name: null }; UI.tab = 'guild'; }
 
-  function persist() { localStorage.setItem(LS_KEY, JSON.stringify(S)); }
-  function commit({ silent = false } = {}) {
-    S.updatedAt = Date.now();
+  function persist() { try { localStorage.setItem(LS, JSON.stringify(L)); } catch { /* storage full or blocked */ } }
+  function commit({ silent = false, id = L.active } = {}) {
+    const c = L.chars[id];
+    if (c) c.updatedAt = Date.now();
     persist();
-    queuePush();
+    queuePush(id);
     if (!silent) render();
   }
-
-  /* ================= item helpers ================= */
-  function allItems() {
-    return ITEMS.concat(S.custom.map(c => ({ ...c, custom: true })));
+  function commitPrefs() {
+    L.prefs.updatedAt = Date.now();
+    persist();
+    profileDirty = true;
+    queuePush();
+    render();
   }
-  const findItem = id => allItems().find(i => String(i.id) === String(id));
+
+  /* ================= gear helpers ================= */
+  const itemCache = new Map();
+  function guideItems(c) {
+    const k = `${specKey(c)}|${factionOf(c)}`;
+    if (!itemCache.has(k)) {
+      const sp = SPECS[specKey(c)];
+      const fac = factionOf(c);
+      itemCache.set(k, (sp ? sp.items : []).filter(i => !i.fac || i.fac === fac).map((i, n) => ({
+        id: i.id, slot: i.slot, r: i.r, src: i.src, note: i.note || '', n,
+        name: (META.item[i.id] || {}).n || `Item #${i.id}`,
+        cat: CAT_OF[i.src.k] || null,
+        cost: i.src.cost || 0,
+      })));
+    }
+    return itemCache.get(k);
+  }
+  function allItems(c = C) {
+    return guideItems(c).concat(c.custom.map((x, n) => ({ ...x, custom: true, n: 1000 + n, src: { k: 'custom' }, cost: 0, cat: null })));
+  }
+  const findItem = (id, c = C) => allItems(c).find(i => String(i.id) === String(id));
   const rankV = it => (RANKS[it.r] || RANKS.Option).v;
-  const isOwned = it => !!S.have[it.id];
-  const isSkipped = it => !!S.skip[it.id];
-  const RULE_BY_KEY = Object.fromEntries(RULES.map(r => [r.key, r]));
-  const isExcluded = it => !!(it.cat && S.rules[it.cat]);
-  const isPursuable = it => !isExcluded(it) && !isSkipped(it);
-  const activeRules = () => RULES.filter(r => S.rules[r.key]);
-  function rulesSummary() {
-    const on = activeRules().map(r => r.label.replace(/^No /, '').replace(/ quest chain$/, ''));
+  const isOwned = (it, c = C) => !!c.have[it.id];
+  const isSkipped = (it, c = C) => !!c.skip[it.id];
+  const isWished = (it, c = C) => !!c.wish[it.id];
+  const isExcluded = (it, c = C) => !!(it.cat && c.rules[it.cat]);
+  const isPursuable = (it, c = C) => !isExcluded(it, c) && !isSkipped(it, c);
+  const activeRules = (c = C) => RULES.filter(r => c.rules[r.key]);
+  function rulesSummary(c = C) {
+    const on = activeRules(c).map(r => r.label.replace(/^No /, '').replace(/ quest chain$/, ''));
     return on.length ? 'No ' + on.join(', no ') : 'All sources allowed';
   }
   const quality = it => it.custom ? (it.q ?? 1) : ((META.item[it.id] || {}).q ?? 1);
   const iconOf = it => it.custom ? (it.icon || 'inv_misc_questionmark') : ((META.item[it.id] || {}).i || 'inv_misc_questionmark');
   const linkOf = it => it.custom ? (it.wh ? `${WOWHEAD}/item=${it.wh}` : null) : `${WOWHEAD}/item=${it.id}`;
-  const byRank = (a, b) => rankV(b) - rankV(a) || (ORDER.get(String(a.id)) ?? 999) - (ORDER.get(String(b.id)) ?? 999);
-  function instKeyOf(it) {
-    if (it.custom) return 'c:' + (it.instName || 'Custom');
-    if (it.boss) return BOSSES[it.boss].inst;
-    return it.inst;
-  }
-  function instOf(key) {
-    if (key.startsWith('c:')) return { name: key.slice(2), short: key.slice(2), kind: 'custom' };
-    return INSTANCES[key];
-  }
+  const byRank = (a, b) => rankV(b) - rankV(a) || a.n - b.n;
 
-  function slotInfo(key) {
+  function activeSlots(c = C) {
+    return SLOTS.filter(s => (s.key === 'twohand' ? c.weapon === '2h' : (s.key === 'mainhand' || s.key === 'offhand') ? c.weapon !== '2h' : true));
+  }
+  const slotName = (key, c = C) => (key === 'ranged' ? rangedName(c) : SLOT_BY_KEY[key].name);
+
+  function slotInfo(key, c = C) {
     const cap = SLOT_BY_KEY[key].cap;
-    const items = allItems().filter(i => i.slot === key);
-    const owned = items.filter(isOwned).sort(byRank);
+    const items = allItems(c).filter(i => i.slot === key);
+    const owned = items.filter(i => isOwned(i, c)).sort(byRank);
     const equipped = owned.slice(0, cap);
     const worst = equipped.length < cap ? 0 : rankV(equipped[cap - 1]);
-    const pool = items.filter(i => isOwned(i) || isPursuable(i)).sort(byRank);
+    const pool = items.filter(i => isOwned(i, c) || isPursuable(i, c)).sort(byRank);
     const target = pool.slice(0, cap).map(rankV);
     const posDone = [];
-    for (let i = 0; i < cap; i++) {
-      posDone.push(target[i] === undefined ? true : !!equipped[i] && rankV(equipped[i]) >= target[i]);
-    }
-    const open = items.filter(i => !isOwned(i) && isPursuable(i));
+    for (let i = 0; i < cap; i++) posDone.push(target[i] === undefined ? true : !!equipped[i] && rankV(equipped[i]) >= target[i]);
+    const open = items.filter(i => !isOwned(i, c) && isPursuable(i, c));
     const upgrades = open.filter(i => rankV(i) > worst).sort(byRank);
     const sidegrades = worst > 0 ? open.filter(i => rankV(i) === worst).sort(byRank) : [];
     return { key, cap, items, owned, equipped, worst, target, posDone, done: posDone.filter(Boolean).length, upgrades, sidegrades };
   }
-  function allSlotInfo() { return Object.fromEntries(SLOTS.map(s => [s.key, slotInfo(s.key)])); }
+  function allSlotInfo(c = C) { return Object.fromEntries(activeSlots(c).map(s => [s.key, slotInfo(s.key, c)])); }
 
   function itemStatus(it, inf) {
     if (inf.equipped.includes(it)) return ['equipped', 'Equipped'];
@@ -116,18 +207,125 @@
     return ['lower', 'Not better'];
   }
 
-  function progress(infos = allSlotInfo()) {
+  function progress(infos, c = C) {
     let done = 0, total = 0, ups = 0;
-    for (const s of SLOTS) { done += infos[s.key].done; total += s.cap; ups += infos[s.key].upgrades.length; }
+    for (const s of activeSlots(c)) { done += infos[s.key].done; total += s.cap; ups += infos[s.key].upgrades.length; }
     return { done, total, ups, pct: Math.round((done / total) * 100) };
   }
 
-  function planGroups(infos = allSlotInfo(), includeSide = S.showSide) {
+  /* ---------- where things drop ---------- */
+  function zoneInst(z, npc) {
+    if (!z) return null;
+    if (z === 1583) return UBRS_NPCS.includes(npc) ? 'ubrs' : 'lbrs';
+    if (z === 2557) { for (const [k, l] of Object.entries(DM_WINGS)) if (l.includes(npc)) return k; return 'dm'; }
+    if (ZONE_INSTANCE[z]) return ZONE_INSTANCE[z];
+    const m = META.zone[z];
+    if (m && /dungeon|raid/i.test(m.t)) return 'z' + z;
+    return null;
+  }
+  function instKeyOf(it) {
+    if (it.custom) return 'c:' + (it.instName || 'Custom');
+    return instKeyOfSrc(it.src);
+  }
+  function instKeyOfSrc(src) {
+    switch (src.k) {
+      case 'reals': return 'pix';
+      case 't05': return 't05';
+      case 'craft': return 'crafted';
+      case 'boe': return 'boe';
+      case 'pvp': return 'pvp';
+      case 'dmf': return 'dmf';
+      case 'quest': return 'quests';
+      case 'vendor': case 'rep': return 'vendor';
+      case 'boss': case 'trash': case 'zone': case 'object': return zoneInst(src.zone, src.npc) || (src.k === 'boss' ? 'world' : 'other');
+      default: return 'other';
+    }
+  }
+  function instOf(key) {
+    if (key.startsWith('c:')) return { name: key.slice(2), short: key.slice(2), kind: 'custom' };
+    if (INSTANCES[key]) return INSTANCES[key];
+    if (key[0] === 'z') {
+      const m = META.zone[key.slice(1)] || {};
+      return { name: m.n || 'Dungeon', short: m.n || 'Dungeon', kind: /raid/i.test(m.t || '') ? 'raid' : 'dungeon' };
+    }
+    return INSTANCES.other;
+  }
+  const isRun = inst => inst.kind === 'dungeon' || inst.kind === 'raid' || inst.kind === 'custom';
+  function bossKeyOf(it) {
+    if (it.custom) return it.bossName ? 'b:' + it.bossName : '';
+    const s = it.src;
+    if (s.npc && (s.k === 'boss' || s.k === 'vendor')) return 'npc:' + s.npc;
+    if (s.k === 'trash') return 'trash';
+    if (s.k === 'zone') return 'z:' + (s.note || 'Several bosses');
+    if (s.k === 'object') return 'o:' + (s.note || 'Chest');
+    return '';
+  }
+  const stratWing = npc => Object.keys(STRAT_WINGS).find(w => STRAT_WINGS[w].includes(npc));
+  const npcName = id => (META.npc[id] || {}).n || `NPC #${id}`;
+  const npcLink = id => `<a href="${WOWHEAD}/npc=${id}" target="_blank" rel="noopener">${esc(npcName(id))}</a>`;
+  const questLink = id => `<a href="${WOWHEAD}/quest=${id}" target="_blank" rel="noopener">${esc((META.quest[id] || {}).n || 'Quest #' + id)}</a>`;
+  const coin = n => `<span class="coin"><img src="${ICON(REAL_ICON, 'small')}" alt="">${n}</span>`;
+  const zoneName = z => (META.zone[z] || {}).n || '';
+  function bossHead(key) {
+    if (!key) return '';
+    if (key.startsWith('npc:')) {
+      const id = Number(key.slice(4));
+      const wing = stratWing(id);
+      return `${npcLink(id)}${wing ? ` <span class="chip wing">${esc(wing)} side</span>` : ''}${BOSS_TAGS[id] ? ` <span class="chip rare">${esc(BOSS_TAGS[id])}</span>` : ''}`;
+    }
+    if (key === 'trash') return 'Trash mobs (zone drop)';
+    return esc(key.slice(2));
+  }
+
+  function sourceHTML(it, { withInst = true } = {}) {
+    const bits = [];
+    if (it.custom) {
+      const where = [it.bossName, it.instName].filter(Boolean).map(esc).join(' · ');
+      bits.push(where || 'Custom item', '<span class="chip">Custom</span>');
+      return bits.join(' ');
+    }
+    const s = it.src;
+    const instName = () => esc(instOf(instKeyOfSrc(s)).name);
+    switch (s.k) {
+      case 'boss': {
+        const wing = stratWing(s.npc);
+        bits.push(`${npcLink(s.npc)}${withInst ? ' · ' + instName() : ''}`);
+        if (wing) bits.push(`<span class="chip wing">${esc(wing)} side</span>`);
+        if (BOSS_TAGS[s.npc]) bits.push(`<span class="chip rare">${esc(BOSS_TAGS[s.npc])}</span>`);
+        break;
+      }
+      case 'trash': bits.push(`Trash / zone drop${withInst ? ' · ' + instName() : ''}`); break;
+      case 'zone': bits.push(`${esc(s.note || 'Several bosses')}${withInst ? ' · ' + instName() : ''}`); break;
+      case 'object': bits.push(`${esc(s.note || 'Chest')}${withInst ? ' · ' + instName() : ''}`); break;
+      case 'quest':
+        bits.push(s.quest ? `<span class="chip quest">Quest: ${questLink(s.quest)}</span>` : '<span class="chip quest">Quest</span>');
+        if (s.zone && zoneName(s.zone)) bits.push(esc(zoneName(s.zone)));
+        break;
+      case 'vendor':
+        bits.push(`${s.npc ? npcLink(s.npc) : 'Vendor'}${s.zone && zoneName(s.zone) ? ' · ' + esc(zoneName(s.zone)) : ''}`);
+        if (s.faction) bits.push('<span class="chip">Reputation</span>');
+        break;
+      case 'rep': bits.push('Reputation reward'); break;
+      case 'craft': bits.push(`Crafted${s.prof ? ': ' + esc(s.prof) : ''}`); break;
+      case 'boe': bits.push('World drop (Bind on Equip)'); break;
+      case 'pvp': bits.push('PvP reward'); break;
+      case 't05': bits.push('Tier 0.5 quest chain'); break;
+      case 'reals': bits.push(`${npcLink(227853)} · ${s.cost ? coin(s.cost) + ' Reals' : 'Reals vendor'}`); break;
+      case 'dmf': bits.push('Darkmoon Faire tickets'); break;
+      case 'container':
+        bits.push(s.item && META.item[s.item] ? `From <a href="${WOWHEAD}/item=${s.item}" target="_blank" rel="noopener">${esc(META.item[s.item].n)}</a>` : 'From a container');
+        break;
+      default: bits.push(esc(s.note || 'See the guide'));
+    }
+    if (it.note) bits.push(`<span class="chip">${esc(it.note)}</span>`);
+    return bits.join(' ');
+  }
+
+  function planGroups(infos, c = C) {
     const groups = new Map();
-    for (const s of SLOTS) {
+    for (const s of activeSlots(c)) {
       const inf = infos[s.key];
-      const list = inf.upgrades.map(it => ({ it, side: false }))
-        .concat(includeSide ? inf.sidegrades.map(it => ({ it, side: true })) : []);
+      const list = inf.upgrades.map(it => ({ it, side: false })).concat(c.showSide ? inf.sidegrades.map(it => ({ it, side: true })) : []);
       for (const e of list) {
         const key = instKeyOf(e.it);
         if (!groups.has(key)) groups.set(key, { key, inst: instOf(key), entries: [], ups: 0, gain: 0 });
@@ -140,6 +338,11 @@
     return [...groups.values()];
   }
   const sortGroups = gs => gs.sort((a, b) => b.ups - a.ups || b.gain - a.gain || a.inst.name.localeCompare(b.inst.name));
+  function needReals(infos, c = C) {
+    let need = 0;
+    for (const s of activeSlots(c)) for (const it of infos[s.key].upgrades) need += it.cost || 0;
+    return need;
+  }
 
   /* ================= small renderers ================= */
   function slotIcon(it, cls = '') {
@@ -153,61 +356,55 @@
       : `<span class="iname q${quality(it)} ${extra}">${name}</span>`;
   }
   const rankBadge = r => `<span class="rank ${(RANKS[r] || RANKS.Option).cls}">${esc((RANKS[r] || RANKS.Option).label)}</span>`;
-  const npcLink = b => b.npc ? `<a href="${WOWHEAD}/npc=${b.npc}" target="_blank" rel="noopener">${esc(b.name)}</a>` : esc(b.name);
-  const questLink = q => `<a href="${WOWHEAD}/quest=${q.id}" target="_blank" rel="noopener">${esc(q.name)}</a>`;
-  const coin = n => `<span class="coin"><img src="${ICON(REAL_ICON, 'small')}" alt="">${n}</span>`;
-
-  function sourceHTML(it, { withInst = true } = {}) {
-    const bits = [];
-    if (it.custom) {
-      const where = [it.bossName, it.instName].filter(Boolean).map(esc).join(' · ');
-      bits.push(where || 'Custom item');
-      bits.push('<span class="chip">Custom</span>');
-    } else if (it.boss) {
-      const b = BOSSES[it.boss];
-      const inst = INSTANCES[b.inst];
-      if (it.cost) bits.push(`${npcLink(b)} · ${coin(it.cost)} Reals`);
-      else bits.push(`${npcLink(b)}${withInst ? ' · ' + esc(inst.name) : ''}`);
-      if (b.wing) bits.push(`<span class="chip wing">${esc(b.wing)} side</span>`);
-      if (b.tag) bits.push(`<span class="chip rare">${esc(b.tag)}</span>`);
-    } else if (it.inst) {
-      bits.push(esc(INSTANCES[it.inst].name));
-    }
-    if (it.quest) bits.push(`<span class="chip quest">Quest: ${questLink(it.quest)}</span>`);
-    if (it.note) bits.push(`<span class="chip">${esc(it.note)}</span>`);
-    return bits.join(' ');
+  const classColor = cls => (CLASSES[cls] || {}).color || '#fff';
+  const charLine = c => `Level 60 ${esc(RACES[c.race].name)} <span class="cls" style="color:${classColor(c.cls)}">${esc(CLASSES[c.cls].name)}</span> · <span class="spec">${esc(specLabel(c.cls, c.spec))}</span>`;
+  const specIcon = (cls, spec) => SPEC_ICONS[`${cls}-${spec}`] || 'inv_misc_questionmark';
+  function wishBtn(it) {
+    if (it.custom || isOwned(it)) return '';
+    const on = isWished(it);
+    return `<button class="star ${on ? 'on' : ''}" data-act="wish" data-id="${esc(it.id)}" aria-pressed="${on}" title="${on ? 'On your wishlist (your guild sees this)' : 'Add to your wishlist so your guild sees you want it'}">★</button>`;
   }
 
   /* ================= header / tabs ================= */
   function nextRaid() {
-    const [h, m] = String(S.raid.time || '20:00').split(':').map(Number);
+    const [h, m] = String(L.prefs.raid.time || '20:00').split(':').map(Number);
     const now = new Date();
     const d = new Date(now);
     d.setHours(h || 0, m || 0, 0, 0);
-    d.setDate(d.getDate() + ((Number(S.raid.day) - now.getDay() + 7) % 7));
+    d.setDate(d.getDate() + ((Number(L.prefs.raid.day) - now.getDay() + 7) % 7));
     if (d.getTime() + RAID_LENGTH_MS < now.getTime()) d.setDate(d.getDate() + 7);
     return d;
   }
   function countdownParts() {
-    const d = nextRaid();
-    const ms = d - Date.now();
+    const ms = nextRaid() - Date.now();
     if (ms <= 0) return { live: true, text: 'Raid is on — good luck!' };
     const days = Math.floor(ms / 864e5), hrs = Math.floor((ms % 864e5) / 36e5), mins = Math.floor((ms % 36e5) / 6e4), secs = Math.floor((ms % 6e4) / 1e3);
     return { live: false, text: `${days ? days + 'd ' : ''}${hrs}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s` };
   }
-  const raidWhen = () => `${DAYS[S.raid.day]} ${esc(S.raid.time)}`;
+  const raidWhen = () => `${DAYS[L.prefs.raid.day]} ${esc(L.prefs.raid.time)}`;
   function raidTimerHTML() {
     const c = countdownParts();
     return `<div class="rt-label">Guild raid · ${raidWhen()}</div><div class="rt-big ${c.live ? 'live' : ''}">${esc(c.text)}</div>`;
   }
 
+  function charSwitcher() {
+    const ids = Object.keys(L.chars);
+    return `<select class="charpick" data-bind="activeChar" aria-label="Switch character" title="Switch character">
+      ${ids.map(id => `<option value="${esc(id)}" ${id === L.active ? 'selected' : ''}>${esc(L.chars[id].name)} · ${esc(specLabel(L.chars[id].cls, L.chars[id].spec))} ${esc(CLASSES[L.chars[id].cls].name)}</option>`).join('')}
+      <option value="__new">＋ New character…</option>
+    </select>`;
+  }
+
   function renderHeader(p) {
     return `
     <header class="topbar frame">
-      <div class="portrait"><img src="${ICON('spell_shadow_shadowform')}" alt="Shadowform"><span class="lvl">60</span></div>
+      <div class="portrait"><img src="${ICON(specIcon(C.cls, C.spec))}" alt=""><span class="lvl">60</span></div>
       <div class="who">
-        <input class="charname" data-bind="charName" value="${esc(S.charName)}" maxlength="24" aria-label="Character name" spellcheck="false" title="Click to rename">
-        <div class="sub">Level 60 Undead <span class="cls">Priest</span> · <span class="spec">Shadow</span></div>
+        <div class="namerow">
+          <input class="charname" data-bind="charName" value="${esc(C.name)}" maxlength="24" aria-label="Character name" spellcheck="false" title="Click to rename" style="color:${classColor(C.cls)}">
+          ${charSwitcher()}
+        </div>
+        <div class="sub">${charLine(C)}</div>
         <div class="xp" title="Slots where you own the best item you can get under your rules">
           <div class="fill" style="width:${p.pct}%"></div>
           <div class="txt">Pre-raid BiS · ${p.done} / ${p.total} slots · ${p.pct}%</div>
@@ -218,16 +415,18 @@
   }
 
   function renderTabs(p) {
+    const pendingN = G.approved && G.officer ? G.members.filter(m => m.status === 'pending').length : 0;
     const tabs = [
       ['character', 'Character', ''],
       ['plan', 'Loot Plan', p.ups ? `<span class="badge">${p.ups}</span>` : ''],
       ['raid', 'Raid Prep', ''],
+      ['guild', 'Guild', pendingN ? `<span class="badge" title="Join requests">${pendingN}</span>` : ''],
       ['settings', 'Settings & Sync', ''],
     ];
     return `<nav class="tabs" role="tablist">
       ${tabs.map(([k, l, b]) => `<button class="tab ${UI.tab === k ? 'active' : ''}" role="tab" aria-selected="${UI.tab === k}" data-act="tab" data-tab="${k}">${l}${b}</button>`).join('')}
       <span class="spacer"></span>
-      <button class="sync-pill ${syncUI.status}" data-act="tab" data-tab="settings" data-sync-pill title="Cloud sync">${syncPillInner()}</button>
+      <button class="sync-pill ${cloud.status}" data-act="tab" data-tab="settings" data-sync-pill title="Cloud sync">${syncPillInner()}</button>
     </nav>`;
   }
 
@@ -235,14 +434,16 @@
   function dollSlot(inf, idx, side) {
     const s = SLOT_BY_KEY[inf.key];
     const it = inf.equipped[idx];
-    const label = s.cap > 1 ? `${s.name.replace(/s$/, '')} ${idx + 1}` : s.name;
+    const base = slotName(inf.key);
+    const label = s.cap > 1 ? `${base.replace(/s$/, '')} ${idx + 1}` : base;
     const done = inf.posDone[idx];
     const pip = done ? '<i class="pip ok" title="Best you can get">✓</i>' : '<i class="pip up" title="Upgrade available">▲</i>';
     const img = it ? ICON(iconOf(it)) : ICON('inventoryslot_' + s.icon);
+    const none = inf.items.length ? 'Nothing from the list yet' : 'Not in the guide';
     return `<button class="dslot ${side} ${UI.slot === inf.key ? 'sel' : ''}" data-act="slot" data-slot="${inf.key}" aria-label="${esc(label)}">
       <span class="slot ${it ? 'q' + quality(it) : 'empty'}"><img src="${img}" alt="">${pip}</span>
       <span class="dtext"><span class="dlabel">${esc(label)}</span>
-        ${it ? `<span class="dname q${quality(it)}">${esc(it.name)}</span>` : '<span class="dname none">Nothing from the list yet</span>'}
+        ${it ? `<span class="dname q${quality(it)}">${esc(it.name)}</span>` : `<span class="dname none">${none}</span>`}
       </span>
     </button>`;
   }
@@ -250,19 +451,21 @@
   function renderCharacter(infos, p, groups) {
     const left = ['head', 'neck', 'shoulder', 'back', 'chest', 'wrist'];
     const right = ['hands', 'waist', 'legs', 'feet'];
-    const top = sortGroups(groups.filter(g => g.inst.kind === 'dungeon' || g.inst.kind === 'custom'))[0];
+    const top = sortGroups(groups.filter(g => isRun(g.inst)))[0];
     const realsNeed = needReals(infos);
-    const wpn = infos.weapon.equipped[0];
+    const twoH = C.weapon === '2h';
+    const wpn = twoH ? infos.twohand.equipped[0] : null;
+    if (!infos[UI.slot]) UI.slot = 'head';
     return `
     <div class="char-layout">
       <section class="frame">
-        <div class="frame-title">${esc(S.charName)}<small>Click a slot to see your options · <a href="#settings" data-act="tab" data-tab="settings" class="rules-link">${esc(rulesSummary())}</a></small></div>
+        <div class="frame-title">${esc(C.name)}<small>Click a slot to see your options · <a href="#settings" data-act="tab" data-tab="settings" class="rules-link">${esc(rulesSummary())}</a></small></div>
         <div class="doll">
           <div class="col left">${left.map(k => dollSlot(infos[k], 0, 'left')).join('')}</div>
           <div class="doll-center">
             <div class="stat"><b>${p.done}/${p.total}</b><span>Slots at best</span></div>
             <div class="stat"><b>${p.ups}</b><span>Upgrades to chase</span></div>
-            ${S.rules.reals ? '' : `<div class="stat"><b>${realsNeed ? `${S.reals}/${realsNeed}` : '✓'}</b><span>Undermine Reals</span></div>`}
+            ${C.rules.reals || !realsNeed ? '' : `<div class="stat"><b>${C.reals}/${realsNeed}</b><span>Undermine Reals</span></div>`}
             <div class="stat next"><b>${top ? esc(top.inst.name) : 'All done!'}</b><span>${top ? `Best next run · ${plural(top.ups, 'upgrade')}` : 'Nothing left to farm'}</span></div>
             <div class="legend"><span><i class="pip ok">✓</i>Best you can get</span><span><i class="pip up">▲</i>Upgrade available</span></div>
           </div>
@@ -271,12 +474,12 @@
             ${dollSlot(infos.trinket, 0, 'right')}${dollSlot(infos.trinket, 1, 'right')}
           </div>
           <div class="doll-bottom">
-            ${dollSlot(infos.weapon, 0, '')}
-            <div class="dslot ghost" title="Off-hand is locked: you use a two-handed staff">
+            ${twoH ? dollSlot(infos.twohand, 0, '') : dollSlot(infos.mainhand, 0, '')}
+            ${twoH ? `<div class="dslot ghost" title="Off hand is locked: you use a two-hander. Change it under Settings.">
               <span class="slot ${wpn ? 'q' + quality(wpn) : 'empty'}"><img src="${wpn ? ICON(iconOf(wpn)) : ICON('inventoryslot_offhand')}" alt=""></span>
-              <span class="dtext"><span class="dlabel">Off Hand</span><span class="dname none">2H staff</span></span>
-            </div>
-            ${dollSlot(infos.wand, 0, '')}
+              <span class="dtext"><span class="dlabel">Off Hand</span><span class="dname none">Two-hander</span></span>
+            </div>` : dollSlot(infos.offhand, 0, '')}
+            ${dollSlot(infos.ranged, 0, '')}
           </div>
         </div>
       </section>
@@ -297,14 +500,14 @@
         <div class="isrc">${sourceHTML(it)}</div>
       </div>
       <div class="iact">
-        ${skipBtn}${delBtn}
+        ${skipBtn}${delBtn}${wishBtn(it)}
         <button class="check ${owned ? 'on' : ''}" data-act="have" data-id="${esc(it.id)}" aria-pressed="${owned}" title="${owned ? 'I have this' : 'Mark as obtained'}">✓</button>
       </div>
     </div>`;
   }
 
   function renderSlotPanel(inf) {
-    const s = SLOT_BY_KEY[inf.key];
+    const name = slotName(inf.key);
     const main = inf.items.filter(i => !isExcluded(i) || isOwned(i)).sort(byRank);
     const excluded = inf.items.filter(i => isExcluded(i) && !isOwned(i)).sort(byRank);
     const catsIn = list => [...new Set(list.map(i => RULE_BY_KEY[i.cat].short))];
@@ -313,17 +516,17 @@
       ? `<span class="verdict ok">✓ Best you can get</span>`
       : `<span class="verdict up">▲ ${plural(inf.upgrades.length, 'upgrade')} to chase</span>`;
     const capNote = inf.cap > 1 ? `You wear two, so the two best items you own are equipped. ` : '';
-    let hint = `${capNote}Tick ✓ when you get an item. Hover a name for the Wowhead tooltip.`;
+    let hint = `${capNote}Tick ✓ when you get an item, ★ to put it on your wishlist for the guild. Hover a name for the Wowhead tooltip.`;
     const betterHidden = excluded.filter(i => rankV(i) > inf.worst);
     if (allDone && betterHidden.length) {
       hint = `${capNote}Anything better here is hidden by your rules (${esc(catsIn(betterHidden).join(', '))}), so this is as good as it gets. You can change the rules under Settings.`;
     }
     return `
     <section class="frame" style="padding:0 16px 16px">
-      <div class="frame-title">${esc(s.name)}<small>From the Wowhead Phase 1 guide</small></div>
-      <div class="panel-head"><h2>${esc(s.name)}</h2>${verdict}</div>
+      <div class="frame-title">${esc(name)}<small>From the Wowhead ${esc(specLabel(C.cls, C.spec))} ${esc(CLASSES[C.cls].name)} guide</small></div>
+      <div class="panel-head"><h2>${esc(name)}</h2>${verdict}</div>
       <p class="hint">${hint}</p>
-      ${main.map(it => itemRow(it, inf)).join('') || '<p class="empty-note">No options on your path for this slot.</p>'}
+      ${main.map(it => itemRow(it, inf)).join('') || '<p class="empty-note">The guide lists nothing for this slot. Add your own item below if you like.</p>'}
       ${excluded.length ? `<details class="fold"><summary>Hidden by your rules: ${esc(catsIn(excluded).join(' / '))} (${excluded.length})</summary><div>
         <p class="hint">Your rules: ${esc(rulesSummary())}. Change them under Settings. If one of these comes your way anyway, tick it.</p>
         ${excluded.map(it => itemRow(it, inf)).join('')}</div></details>` : ''}
@@ -335,31 +538,25 @@
           <label>Where (dungeon / raid)<input type="text" name="instName" maxlength="40" placeholder="e.g. Molten Core"></label>
           <label>Boss<input type="text" name="bossName" maxlength="40" placeholder="e.g. Baron Geddon"></label>
           <input type="hidden" name="slot" value="${inf.key}">
-          <div class="full"><button class="btn" type="submit">Add to ${esc(s.name)}</button></div>
+          <div class="full"><button class="btn" type="submit">Add to ${esc(name)}</button></div>
         </form>
       </div></details>
     </section>`;
   }
 
   /* ================= loot plan ================= */
-  function needReals(infos) {
-    let need = 0;
-    for (const s of SLOTS) for (const it of infos[s.key].upgrades) if (it.cost) need += it.cost;
-    return need;
-  }
-
   function planRow(e) {
     const it = e.it;
-    const canBuy = it.cost && S.reals >= it.cost;
-    const quest = it.quest ? ` · <span class="chip quest">Quest: ${questLink(it.quest)}</span>` : '';
+    const canBuy = it.cost && C.reals >= it.cost;
+    const quest = !it.custom && it.src.k === 'quest' && it.src.quest ? ` · <span class="chip quest">Quest: ${questLink(it.src.quest)}</span>` : '';
     const rep = e.replaces ? ` · <span class="rep">replaces ${esc(e.replaces.name)}</span>` : '';
     return `<div class="prow ${e.side ? 'side' : ''} ${canBuy ? 'can-buy' : ''}">
       <button class="check" data-act="have" data-id="${esc(it.id)}" title="Got it!" aria-label="Got ${esc(it.name)}">✓</button>
       ${slotIcon(it)}
       <div>${itemLink(it)}
-        <div class="meta">${esc(e.slot.name)}${it.cost ? ` · ${coin(it.cost)}${canBuy ? ' <b style="color:var(--gold)">can buy now!</b>' : ''}` : ''}${quest}${e.side ? ' · sidegrade' : ''}${rep}</div>
+        <div class="meta">${esc(slotName(e.slot.key))}${it.cost ? ` · ${coin(it.cost)}${canBuy ? ' <b style="color:var(--gold)">can buy now!</b>' : ''}` : ''}${quest}${e.side ? ' · sidegrade' : ''}${rep}</div>
       </div>
-      ${rankBadge(it.r)}
+      <div class="pright">${wishBtn(it)}${rankBadge(it.r)}</div>
     </div>`;
   }
 
@@ -367,16 +564,13 @@
     const inst = g.inst;
     const byBoss = new Map();
     for (const e of g.entries) {
-      const bk = e.it.custom ? (e.it.bossName || '') : (e.it.boss || '');
+      const bk = g.key === 'pix' || g.key === 'quests' ? '' : bossKeyOf(e.it);
       if (!byBoss.has(bk)) byBoss.set(bk, []);
       byBoss.get(bk).push(e);
     }
-    const bossOrder = [...byBoss.keys()].sort((a, b) => {
-      const ka = Object.keys(BOSSES).indexOf(a), kb = Object.keys(BOSSES).indexOf(b);
-      return (ka < 0 ? 999 : ka) - (kb < 0 ? 999 : kb);
-    });
-    const showRuns = inst.kind === 'dungeon' || inst.kind === 'custom';
-    const runs = S.runs[g.key] || 0;
+    const bossOrder = [...byBoss.keys()].sort((a, b) => (a === '') - (b === '') || byBoss.get(b).length - byBoss.get(a).length);
+    const showRuns = isRun(inst);
+    const runs = C.runs[g.key] || 0;
     const icon = g.key === 'pix' ? ICON(REAL_ICON, 'medium') : null;
     return `<article class="frame icard">
       <div class="frame-title"><span class="t">${icon ? `<img src="${icon}" alt="">` : ''}${esc(inst.name)}</span>
@@ -384,52 +578,59 @@
       ${inst.note ? `<p class="inote">${esc(inst.note)}</p>` : ''}
       ${showRuns ? `<div class="runs">Runs <button class="btn dark sm" data-act="run" data-inst="${esc(g.key)}" data-d="-1" aria-label="One run less">−</button><b>${runs}</b><button class="btn dark sm" data-act="run" data-inst="${esc(g.key)}" data-d="1" aria-label="One run more">+</button></div>` : ''}
       ${g.key === 'pix' ? realsBox(g) : ''}
-      ${bossOrder.map(bk => {
-        const b = BOSSES[bk];
-        const showBoss = bk && g.key !== 'pix';
-        const head = showBoss ? `<div class="boss">${b ? npcLink(b) : esc(bk)}${b && b.wing ? ` <span class="chip wing">${esc(b.wing)} side</span>` : ''}${b && b.tag ? ` <span class="chip rare">${esc(b.tag)}</span>` : ''}</div>` : '';
-        return head + byBoss.get(bk).sort((x, y) => byRank(x.it, y.it)).map(planRow).join('');
-      }).join('')}
+      ${bossOrder.map(bk => (bk ? `<div class="boss">${bossHead(bk)}</div>` : '') + byBoss.get(bk).sort((x, y) => byRank(x.it, y.it)).map(planRow).join('')).join('')}
     </article>`;
   }
 
   function realsBox(g) {
     const need = g.entries.filter(e => !e.side).reduce((n, e) => n + (e.it.cost || 0), 0);
-    const pct = need ? Math.min(100, Math.round((S.reals / need) * 100)) : 100;
+    const pct = need ? Math.min(100, Math.round((C.reals / need) * 100)) : 100;
     return `<div class="reals">
-      <label>Reals in your bags <input type="number" min="0" max="9999" data-bind="reals" value="${S.reals}"></label>
-      <div class="xp gold"><div class="fill" style="width:${pct}%"></div><div class="txt">${S.reals} / ${need} Reals for your upgrades</div></div>
+      <label>Reals in your bags <input type="number" min="0" max="9999" data-bind="reals" value="${C.reals}"></label>
+      <div class="xp gold"><div class="fill" style="width:${pct}%"></div><div class="txt">${C.reals} / ${need} Reals for your upgrades</div></div>
     </div>`;
   }
 
-  function renderPlan(infos, groups) {
+  function renderPlan(groups) {
     const sorted = sortGroups(groups.slice());
-    const dungeons = sorted.filter(g => g.inst.kind === 'dungeon' || g.inst.kind === 'custom');
-    const others = sorted.filter(g => !(g.inst.kind === 'dungeon' || g.inst.kind === 'custom'));
+    const runs = sorted.filter(g => isRun(g.inst));
+    const others = sorted.filter(g => !isRun(g.inst));
     const kindOrder = { vendor: 0, quest: 1, long: 2 };
     others.sort((a, b) => (kindOrder[a.inst.kind] ?? 9) - (kindOrder[b.inst.kind] ?? 9));
     const active = new Set(groups.map(g => g.key));
-    const cleared = Object.entries(INSTANCES).filter(([k, v]) => v.kind === 'dungeon' && !active.has(k)).map(([, v]) => v.name);
-    const pixDone = !active.has('pix') && !S.rules.reals;
+    const visited = new Set(guideItems(C).filter(i => !isExcluded(i)).map(instKeyOf));
+    const cleared = [...visited].filter(k => !active.has(k) && isRun(instOf(k))).map(k => instOf(k).name);
     return `
       <div class="plan-bar">
-        <p>Every upgrade still open for you, grouped by where it drops, with the best runs first. Tick ✓ when it drops and it disappears from here.<br>
+        <p>Every upgrade still open for ${esc(C.name)}, grouped by where it drops, with the best runs first. Tick ✓ when it drops and it disappears from here.<br>
           <span class="rules-line">Your rules: ${esc(rulesSummary())} · <a href="#settings" data-act="tab" data-tab="settings">change</a></span></p>
-        <button class="toggle" data-act="toggleside"><span class="check ${S.showSide ? 'on' : ''}">✓</span> Show sidegrades</button>
+        <button class="toggle" data-act="toggleside"><span class="check ${C.showSide ? 'on' : ''}">✓</span> Show sidegrades</button>
       </div>
-      ${dungeons.length ? `<div class="cards">${dungeons.map(groupCard).join('')}</div>` : '<p class="empty-note">No dungeon upgrades left. Time to raid!</p>'}
-      ${others.length || pixDone ? `<h2 class="frame-title" style="margin:34px 0 18px;background:none;border:0">Quests, vendor &amp; long-term goals</h2>
-        <div class="cards">${others.map(groupCard).join('')}${pixDone ? `<article class="frame icard"><div class="frame-title"><span class="t"><img src="${ICON(REAL_ICON, 'medium')}" alt="">${esc(INSTANCES.pix.name)}</span><span class="count">done</span></div><p class="inote">Nothing left to buy here. Keep farming Reals for later.</p></article>` : ''}</div>` : ''}
+      ${runs.length ? `<div class="cards">${runs.map(groupCard).join('')}</div>` : '<p class="empty-note">No dungeon upgrades left. Time to raid!</p>'}
+      ${others.length ? `<h2 class="frame-title" style="margin:34px 0 18px;background:none;border:0">Quests, vendors &amp; long-term goals</h2>
+        <div class="cards">${others.map(groupCard).join('')}</div>` : ''}
       ${cleared.length ? `<p class="done-list"><b>Nothing left for you in:</b> ${cleared.map(esc).join(' · ')}</p>` : ''}
     `;
   }
 
   /* ================= raid prep ================= */
+  function enchantList(c = C) {
+    if (ENCHANTS_BY_SPEC[specKey(c)]) return ENCHANTS_BY_SPEC[specKey(c)];
+    const sp = SPECS[specKey(c)] || { enchants: {} };
+    const out = [];
+    for (const s of SLOTS) {
+      for (const [type, id] of (sp.enchants[s.key] || []).slice(0, 1)) {
+        const m = (META[type] || {})[id] || {};
+        out.push({ key: s.key, slot: slotName(s.key, c), name: m.n || `${type} #${id}`, type, id, how: '' });
+      }
+    }
+    return out;
+  }
   function renderRaid(p) {
     const c = countdownParts();
-    const ench = ENCHANTS;
-    const enchDone = ench.filter(e => S.enchants[e.key]).length;
-    const clDone = S.checklist.filter(x => x.done).length;
+    const ench = enchantList();
+    const enchDone = ench.filter(e => C.enchants[e.key]).length;
+    const clDone = C.checklist.filter(x => x.done).length;
     return `
     <section class="parchment">
       <h2>Guild Raid</h2>
@@ -437,14 +638,14 @@
       <div class="when">${raidWhen()} · change it under Settings</div>
       <div class="ready-row">
         <div><b>${p.pct}%</b><span>Pre-raid BiS</span></div>
-        <div><b>${enchDone}/${ench.length}</b><span>Enchants</span></div>
-        <div><b>${clDone}/${S.checklist.length}</b><span>Raid checklist</span></div>
+        ${ench.length ? `<div><b>${enchDone}/${ench.length}</b><span>Enchants</span></div>` : ''}
+        <div><b>${clDone}/${C.checklist.length}</b><span>Raid checklist</span></div>
       </div>
       <div class="pcols">
         <div>
           <h3>Raid night checklist</h3>
           <ul class="plist">
-            ${S.checklist.map(x => `<li class="${x.done ? 'done' : ''}">
+            ${C.checklist.map(x => `<li class="${x.done ? 'done' : ''}">
               <button class="check ${x.done ? 'on' : ''}" data-act="cl" data-id="${esc(x.id)}" aria-pressed="${x.done}">✓</button>
               <span class="grow">${esc(x.t)}</span>
               <button class="x" data-act="cldel" data-id="${esc(x.id)}" title="Remove" aria-label="Remove ${esc(x.t)}">×</button></li>`).join('')}
@@ -454,43 +655,631 @@
         </div>
         <div>
           <h3>Enchants</h3>
-          <p class="small" style="margin:0 0 6px;font-size:13px;color:#6b4a22">From the guide. You don't craft these yourself: ask a guild enchanter or leatherworker.</p>
+          ${ench.length ? `<p class="small" style="margin:0 0 6px;font-size:13px;color:#6b4a22">From the guide. Ask a guild enchanter or leatherworker if you don't make them yourself.</p>
           <ul class="plist">
             ${ench.map(e => {
-              const on = !!S.enchants[e.key];
+              const on = !!C.enchants[e.key];
               const meta = (META[e.type] || {})[e.id] || {};
               return `<li class="${on ? 'done' : ''}">
                 <button class="check ${on ? 'on' : ''}" data-act="ench" data-key="${e.key}" aria-pressed="${on}">✓</button>
-                <span class="grow"><b>${esc(e.slot)}:</b> <a href="${WOWHEAD}/${e.type}=${e.id}" target="_blank" rel="noopener">${esc(meta.n || e.name)}</a><br><span class="small">${esc(e.how)}</span></span></li>`;
+                <span class="grow"><b>${esc(e.slot)}:</b> <a href="${WOWHEAD}/${e.type}=${e.id}" target="_blank" rel="noopener">${esc(meta.n || e.name)}</a>${e.how ? `<br><span class="small">${esc(e.how)}</span>` : ''}</span></li>`;
             }).join('')}
-          </ul>
+          </ul>` : `<p class="small" style="color:#6b4a22">The guide for this spec has no enchant list. Note yours below.</p>`}
         </div>
       </div>
       <h3>Notes</h3>
-      <textarea data-bind="notes" placeholder="Loot council notes, who has the Libram, what to ask the enchanter…">${esc(S.notes)}</textarea>
+      <textarea data-bind="notes" placeholder="Loot council notes, what to ask the enchanter…">${esc(C.notes)}</textarea>
     </section>`;
   }
 
-  /* ================= cloud sync (Firebase: Google sign-in + Firestore) ================= */
+  /* ================= new character form ================= */
+  function newCharForm({ first = false } = {}) {
+    const race = 'undead', cls = RACES[race].classes[0];
+    const raceOpts = ['H', 'A'].map(f => `<optgroup label="${FACTIONS[f]}">${Object.entries(RACES).filter(([, r]) => r.faction === f).map(([k, r]) => `<option value="${k}" ${k === race ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</optgroup>`).join('');
+    return `<form class="addform newchar" data-form="newchar">
+      <label class="full">Character name<input type="text" name="name" required maxlength="24" placeholder="e.g. Raimo" ${first ? 'autofocus' : ''}></label>
+      <label>Race<select name="race" data-nc="race">${raceOpts}</select></label>
+      <label>Class<select name="cls" data-nc="cls">${classOptions(race, cls)}</select></label>
+      <label>Spec<select name="spec" data-nc="spec">${specOptions(cls)}</select></label>
+      <label>Weapons<select name="weapon" data-nc="weapon">${weaponOptions(cls, specsOf(cls)[0])}</select></label>
+      <div class="full"><button class="btn" type="submit">${first ? 'Create character' : 'Add character'}</button>
+        ${first ? '' : '<button class="btn dark" type="button" data-act="cancelnew">Cancel</button>'}</div>
+    </form>`;
+  }
+  const classOptions = (race, sel) => RACES[race].classes.map(k => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(CLASSES[k].name)}</option>`).join('');
+  const specOptions = (cls, sel) => specsOf(cls).map(s => `<option value="${s}" ${s === sel ? 'selected' : ''}>${esc(specLabel(cls, s))}</option>`).join('');
+  function weaponOptions(cls, spec, sel) {
+    const def = sel || defaultWeapon(cls, spec);
+    if (CLASSES[cls].no2h) return '<option value="1h" selected>Main hand + off hand</option>';
+    return `<option value="2h" ${def === '2h' ? 'selected' : ''}>Two-hander</option><option value="1h" ${def === '1h' ? 'selected' : ''}>Main hand + off hand</option>`;
+  }
+  function updateNewCharForm(form, changed) {
+    const race = form.race.value;
+    if (changed === 'race') {
+      const keep = RACES[race].classes.includes(form.cls.value) ? form.cls.value : RACES[race].classes[0];
+      form.cls.innerHTML = classOptions(race, keep);
+    }
+    if (changed === 'race' || changed === 'cls') form.spec.innerHTML = specOptions(form.cls.value);
+    if (changed !== 'weapon') form.weapon.innerHTML = weaponOptions(form.cls.value, form.spec.value);
+  }
+
+  function renderWelcome() {
+    const signin = cloudReady && !cloud.user
+      ? `<p>Already set up on another computer? <button class="btn gbtn sm" data-act="signin"><span class="g">G</span> Sign in with Google</button> and your characters come along.</p>` : '';
+    const invite = UI.join ? `<p class="invite-note">You opened a guild invite link. Create your character first, then go to the Guild tab to join.</p>` : '';
+    return `<section class="frame welcome">
+      <div class="frame-title">Welcome, adventurer<small>Pre-raid Best-in-Slot tracker for WoW: Forever</small></div>
+      <p>Pick your character and spec. You get the Wowhead BiS list for your spec, a loot plan per dungeon, a raid checklist and, with your guild, a list of who needs what.</p>
+      ${invite}${signin}
+      ${newCharForm({ first: true })}
+    </section>`;
+  }
+
+  /* ================= guild ================= */
+  const G = { gid: null, guild: null, me: null, members: [], cards: [], invite: null, approved: false, officer: false, removed: false, loading: false, publishSoon: false };
+
+  // Where an item comes from, as that character's own spec guide says it (guides differ, e.g. PvP vs reputation).
+  const specSrc = new Map();
+  function srcFor(card, id) {
+    const k = `${card.cls}-${card.spec}`;
+    if (!specSrc.has(k)) specSrc.set(k, new Map(((SPECS[k] || {}).items || []).map(i => [i.id, i.src])));
+    return specSrc.get(k).get(id) || ITEM_SRC.get(id);
+  }
+  function needsByInstance() {
+    const map = new Map(); // inst -> boss -> itemId -> [{card, wish}]
+    const placed = new Map(); // itemId -> boss key it was first listed under (guides sometimes name another boss)
+    for (const card of G.cards) {
+      const wishes = new Set((card.wish || []).map(Number));
+      const ids = new Set((card.needs || []).map(Number).concat([...wishes]));
+      for (const id of ids) {
+        if (UI.gwish && !wishes.has(id)) continue;
+        const src = srcFor(card, id);
+        if (!src) continue;
+        const key = instKeyOfSrc(src);
+        if (UI.gfilter !== 'all' && UI.gfilter !== key) continue;
+        const pk = `${key}|${id}`;
+        if (!placed.has(pk)) placed.set(pk, bossKeyOf({ src }));
+        const bk = placed.get(pk);
+        if (!map.has(key)) map.set(key, new Map());
+        const bosses = map.get(key);
+        if (!bosses.has(bk)) bosses.set(bk, new Map());
+        const items = bosses.get(bk);
+        if (!items.has(id)) items.set(id, []);
+        items.get(id).push({ card, wish: wishes.has(id) });
+      }
+    }
+    return map;
+  }
+  function whoChip(e) {
+    const mine = cloud.user && e.card.uid === cloud.user.uid;
+    return `<span class="who-chip ${e.wish ? 'wish' : ''} ${mine ? 'mine' : ''}" style="color:${classColor(e.card.cls)}" title="${esc(e.card.name)} · ${esc(specLabel(e.card.cls, e.card.spec))} ${esc((CLASSES[e.card.cls] || {}).name || '')}${e.wish ? ' · on their wishlist' : ''}">${e.wish ? '★ ' : ''}${esc(e.card.name)}</span>`;
+  }
+  function renderNeeds() {
+    const map = needsByInstance();
+    const keys = [...map.keys()].map(k => ({ k, inst: instOf(k), n: [...map.get(k).values()].reduce((a, b) => a + b.size, 0) }))
+      .sort((a, b) => isRun(b.inst) - isRun(a.inst) || b.n - a.n);
+    const allKeys = new Set();
+    for (const card of G.cards) for (const id of (card.needs || []).concat(card.wish || [])) { const s = srcFor(card, Number(id)); if (s) allKeys.add(instKeyOfSrc(s)); }
+    const opts = [...allKeys].map(k => ({ k, inst: instOf(k) })).sort((a, b) => isRun(b.inst) - isRun(a.inst) || a.inst.name.localeCompare(b.inst.name));
+    return `<section class="frame">
+      <div class="frame-title">Who needs what<small>Upgrades and wishlists of everyone in the guild, per boss</small></div>
+      <div class="row gfilters">
+        <label>Show <select data-bind="gfilter"><option value="all">Everywhere</option>${opts.map(o => `<option value="${esc(o.k)}" ${UI.gfilter === o.k ? 'selected' : ''}>${esc(o.inst.name)}</option>`).join('')}</select></label>
+        <button class="toggle" data-act="gwish"><span class="check ${UI.gwish ? 'on' : ''}">✓</span> Wishlists only</button>
+      </div>
+      ${keys.length ? `<div class="cards">${keys.map(({ k, inst }) => {
+        const bosses = map.get(k);
+        const bossOrder = [...bosses.keys()].sort((a, b) => (a === '') - (b === '') || bosses.get(b).size - bosses.get(a).size);
+        return `<article class="frame icard">
+          <div class="frame-title"><span class="t">${esc(inst.name)}</span><span class="count">${plural([...bosses.values()].reduce((a, b) => a + b.size, 0), 'item')}</span></div>
+          ${bossOrder.map(bk => (bk ? `<div class="boss">${bossHead(bk)}</div>` : '') + [...bosses.get(bk).entries()]
+            .sort((a, b) => b[1].length - a[1].length)
+            .map(([id, who]) => {
+              const it = { id, name: (META.item[id] || {}).n || `Item #${id}`, src: ITEM_SRC.get(id) };
+              who.sort((a, b) => b.wish - a.wish || a.card.name.localeCompare(b.card.name));
+              return `<div class="prow gneed">${slotIcon(it)}<div>${itemLink(it)}<div class="whos">${who.map(whoChip).join(' ')}</div></div><span class="count">${who.length}</span></div>`;
+            }).join('')).join('')}
+        </article>`;
+      }).join('')}</div>` : `<p class="empty-note">${G.cards.length ? 'Nothing matches this filter.' : 'No characters shared yet. Characters show up here as soon as members are approved.'}</p>`}
+    </section>`;
+  }
+
+  function renderRoster() {
+    const byUid = new Map();
+    for (const card of G.cards) { if (!byUid.has(card.uid)) byUid.set(card.uid, []); byUid.get(card.uid).push(card); }
+    const order = { owner: 0, officer: 1, member: 2 };
+    const members = G.members.filter(m => m.status !== 'pending').sort((a, b) => order[a.status] - order[b.status] || a.name.localeCompare(b.name));
+    const me = cloud.user && cloud.user.uid;
+    return `<section class="frame">
+      <div class="frame-title">Roster<small>${plural(members.length, 'member')} · ${plural(G.cards.length, 'character')}</small></div>
+      <div class="roster">${members.map(m => {
+        const cards = (byUid.get(m.uid) || []).sort((a, b) => a.name.localeCompare(b.name));
+        const canManage = G.officer && m.uid !== me && m.status !== 'owner' && (G.me.status === 'owner' || m.status === 'member');
+        return `<div class="member">
+          <div class="mhead"><b>${esc(m.name)}</b> <span class="chip ${m.status === 'member' ? '' : 'rare'}">${esc(STATUS_LABEL[m.status] || m.status)}</span>${m.uid === me ? ' <span class="chip">You</span>' : ''}
+            ${canManage ? `<span class="mact">
+              ${G.me.status === 'owner' ? `<button class="btn dark sm" data-act="gpromote" data-uid="${esc(m.uid)}">${m.status === 'officer' ? 'Make member' : 'Make officer'}</button>` : ''}
+              <button class="btn dark sm" data-act="gkick" data-uid="${esc(m.uid)}">Remove</button></span>` : ''}
+          </div>
+          ${cards.length ? cards.map(card => `<div class="mchar"><img src="${ICON(specIcon(card.cls, card.spec), 'small')}" alt="">
+            <span style="color:${classColor(card.cls)}">${esc(card.name)}</span> <span class="muted">${esc(specLabel(card.cls, card.spec))} ${esc((CLASSES[card.cls] || {}).name || '')} · ${esc((RACES[card.race] || {}).name || '')}</span>
+            <span class="xp mini" title="Pre-raid BiS"><span class="fill" style="width:${Number(card.pct) || 0}%"></span><span class="txt">${Number(card.pct) || 0}%</span></span></div>`).join('') : '<div class="mchar muted">No characters shared yet</div>'}
+        </div>`;
+      }).join('')}</div>
+    </section>`;
+  }
+
+  function renderGuild() {
+    if (!cloudReady) return `<section class="frame"><div class="frame-title">Guild</div><p>Guild features need cloud sync, which is not set up on this site.</p></section>`;
+    if (!cloud.user) {
+      return `<section class="frame"><div class="frame-title">Guild<small>Share your wishlist, see who needs what</small></div>
+        ${UI.join ? '<p class="invite-note">You opened a guild invite link.</p>' : ''}
+        <p>Sign in with Google to create a guild or join one. Your guild only sees your characters, their spec, progress and wishlist, never your email address.</p>
+        <div class="row"><button class="btn gbtn" data-act="signin"><span class="g">G</span> Sign in with Google</button></div></section>`;
+    }
+    if (G.loading) return `<section class="frame"><div class="frame-title">Guild</div><p>Loading your guild…</p></section>`;
+    if (G.removed) {
+      return `<section class="frame"><div class="frame-title">Guild</div>
+        <p>${G.guild ? `You are no longer in <b>${esc(G.guild.name)}</b>: the request was declined or you were removed.` : 'This guild no longer exists: the guild leader disbanded it.'}</p>
+        <div class="row"><button class="btn" data-act="gclear">OK</button></div></section>`;
+    }
+    if (UI.join && UI.join.gid !== G.gid) {
+      if (G.gid) {
+        return `<section class="frame"><div class="frame-title">Guild invite</div>
+          <p>You're already in <b>${esc(G.guild ? G.guild.name : 'a guild')}</b>. Leave it first to join another guild.</p>
+          <div class="row"><button class="btn dark" data-act="gjoincancel">Close</button></div></section>`;
+      }
+      return `<section class="frame"><div class="frame-title">Guild invite<small>Join a guild</small></div>
+        <p>You're invited to join <b>${esc(UI.join.name || '…')}</b>. The guild leader or an officer approves your request.</p>
+        <form class="addform" data-form="gjoin">
+          <label class="full">Your name in the guild<input type="text" name="name" required maxlength="24" value="${esc(C ? C.name : '')}"></label>
+          <div class="full"><button class="btn" type="submit">Ask to join</button><button class="btn dark" type="button" data-act="gjoincancel">Not now</button></div>
+        </form></section>`;
+    }
+    if (!G.gid) {
+      return `<section class="frame"><div class="frame-title">Guild<small>Share your wishlist, see who needs what</small></div>
+        <p>Got an invite link from your guild? Just open it. Or start a guild here and send your members the invite link.</p>
+        <form class="addform" data-form="gcreate">
+          <label class="full">Guild name<input type="text" name="name" required maxlength="40" placeholder="e.g. Forever Shadows"></label>
+          <label class="full">Your name in the guild<input type="text" name="me" required maxlength="24" value="${esc(C ? C.name : '')}"></label>
+          <div class="full"><button class="btn" type="submit">Create guild</button></div>
+        </form></section>`;
+    }
+    if (!G.me) return `<section class="frame"><div class="frame-title">Guild</div><p>Loading your guild…</p></section>`;
+    if (G.me.status === 'pending') {
+      return `<section class="frame"><div class="frame-title">${esc(G.guild ? G.guild.name : 'Guild')}</div>
+        <p>Your request to join is waiting for the guild leader or an officer. You'll see the guild here as soon as they approve it.</p>
+        <div class="row"><button class="btn dark" data-act="gleave">Cancel request</button></div></section>`;
+    }
+    const pending = G.members.filter(m => m.status === 'pending');
+    const link = G.invite ? `${location.origin}${location.pathname}#join=${G.gid}.${G.invite}` : '';
+    return `
+      <section class="frame">
+        <div class="frame-title">${esc(G.guild ? G.guild.name : 'Guild')}<small>${esc(STATUS_LABEL[G.me.status] || '')} · in the guild as ${esc(G.me.name)}</small></div>
+        ${G.officer ? `<p>Invite link: send this to guild members. You approve each request.</p>
+          <div class="row invite"><input readonly id="inviteLink" value="${esc(link)}" aria-label="Invite link"><button class="btn" data-act="gcopy">Copy link</button><button class="btn dark sm" data-act="grotate" title="The old link stops working">New link</button></div>` : ''}
+        ${pending.length && G.officer ? `<h3 class="sub-h">Join requests</h3>${pending.map(m => `<div class="member pending"><b>${esc(m.name)}</b>
+            <span class="mact"><button class="btn sm" data-act="gapprove" data-uid="${esc(m.uid)}">Approve</button><button class="btn dark sm" data-act="gkick" data-uid="${esc(m.uid)}">Decline</button></span></div>`).join('')}` : ''}
+        <div class="row" style="margin-top:12px">${G.me.status === 'owner'
+          ? '<button class="btn dark sm" data-act="gdisband">Disband guild</button>'
+          : '<button class="btn dark sm" data-act="gleave">Leave guild</button>'}</div>
+      </section>
+      ${renderNeeds()}
+      ${renderRoster()}`;
+  }
+
+  /* ================= settings ================= */
+  function rulesCard() {
+    const items = guideItems(C);
+    return `<section class="frame">
+        <div class="frame-title">Rules for ${esc(C.name)}<small>Which gear sources to leave out</small></div>
+        ${RULES.map(r => {
+          const on = !!C.rules[r.key];
+          const n = items.filter(i => i.cat === r.key).length;
+          return `<button class="rule" data-act="rule" data-key="${r.key}" role="switch" aria-checked="${on}">
+            <span class="check ${on ? 'on' : ''}">✓</span>
+            <b>${esc(r.label)}</b>
+            <small>${esc(r.desc)} (${plural(n, 'item')} in your guide.)</small>
+          </button>`;
+        }).join('')}
+        <p class="fineprint" style="margin-top:10px">Hidden items stay visible per slot, greyed out under "Hidden by your rules". Items you already own always count.</p>
+      </section>`;
+  }
+
+  function charCard() {
+    const ids = Object.keys(L.chars);
+    return `<section class="frame">
+      <div class="frame-title">Characters<small>Each has its own gear, rules and checklist</small></div>
+      <div class="chars">${ids.map(id => {
+        const c = L.chars[id];
+        const p = progress(allSlotInfo(c), c);
+        return `<div class="charrow ${id === L.active ? 'on' : ''}">
+          <img src="${ICON(specIcon(c.cls, c.spec), 'medium')}" alt="">
+          <div><b style="color:${classColor(c.cls)}">${esc(c.name)}</b><br><span class="muted">${charLine(c)} · ${p.pct}% BiS</span></div>
+          <span class="mact">${id === L.active ? '<span class="chip">Playing</span>' : `<button class="btn sm" data-act="pick" data-id="${esc(id)}">Switch</button>`}
+            <button class="btn dark sm" data-act="delchar" data-id="${esc(id)}">Delete</button></span>
+        </div>`;
+      }).join('')}</div>
+      <h3 class="sub-h">${esc(C.name)}</h3>
+      <div class="row">
+        <label>Spec <select data-bind="spec">${specOptions(C.cls, C.spec)}</select></label>
+        ${CLASSES[C.cls].no2h ? '' : `<label>Weapons <select data-bind="weapon">${weaponOptions(C.cls, C.spec, C.weapon)}</select></label>`}
+        <label>Race <select data-bind="race">${Object.entries(RACES).filter(([, r]) => r.classes.includes(C.cls)).map(([k, r]) => `<option value="${k}" ${k === C.race ? 'selected' : ''}>${esc(r.name)} (${FACTIONS[r.faction]})</option>`).join('')}</select></label>
+      </div>
+      ${UI.addChar ? `<h3 class="sub-h">New character</h3>${newCharForm()}` : '<div class="row" style="margin-top:12px"><button class="btn" data-act="addchar">＋ Add a character</button></div>'}
+    </section>`;
+  }
+
+  function renderSettings() {
+    return `<div class="settings">
+      ${charCard()}
+      ${rulesCard()}
+      <section class="frame">
+        <div class="frame-title">Cloud sync<small>Same characters on every computer</small></div>
+        <div id="syncBox">${syncBoxInner()}</div>
+      </section>
+      <section class="frame">
+        <div class="frame-title">Raid night<small>Used for the countdown</small></div>
+        <div class="row"><label for="raidDay">Day</label>
+          <select id="raidDay" data-bind="raidDay">${DAYS.map((d, i) => `<option value="${i}" ${Number(L.prefs.raid.day) === i ? 'selected' : ''}>${d}</option>`).join('')}</select>
+          <label for="raidTime">Time</label><input id="raidTime" type="time" data-bind="raidTime" value="${esc(L.prefs.raid.time)}">
+        </div>
+        <div class="frame-title" style="margin-top:18px">Backup<small>Copy your characters by hand</small></div>
+        <p>Copy this code and paste it on another computer under Import. Works without signing in.</p>
+        <textarea readonly id="exportCode" aria-label="Export code">${esc(exportCode())}</textarea>
+        <div class="row" style="margin-top:8px"><button class="btn dark" data-act="copyexport">Copy code</button></div>
+        <form data-form="import"><textarea name="code" placeholder="Paste a backup code here…" aria-label="Import code"></textarea>
+          <div class="row" style="margin-top:8px"><button class="btn" type="submit">Import</button></div></form>
+      </section>
+      <section class="frame">
+        <div class="frame-title">About<small>Where the data comes from</small></div>
+        <p>Gear lists from the <a href="${esc((SPECS[specKey(C)] || {}).guide || GUIDES_URL)}" target="_blank" rel="noopener">Wowhead ${esc(specLabel(C.cls, C.spec))} ${esc(CLASSES[C.cls].name)} BiS guide for WoW: Forever</a> (Phase 1) and the other <a href="${GUIDES_URL}" target="_blank" rel="noopener">class guides</a>.</p>
+        <p>Always filtered for ${esc(C.name)}: ${esc(FACTIONS[factionOf(C)])} quests and reputations, and ${C.weapon === '2h' ? 'a two-hander (no one-handers or off-hands)' : 'main hand + off hand (no two-handers)'}. Your rules on top of that: ${esc(rulesSummary())}.</p>
+        <div class="row"><button class="btn dark" data-act="reset">Reset ${esc(C.name)}'s progress</button></div>
+      </section>
+    </div>`;
+  }
+
+  function exportCode() {
+    return btoa(unescape(encodeURIComponent(JSON.stringify({ v: 2, chars: L.chars, prefs: L.prefs, active: L.active }))));
+  }
+
+  /* ================= render ================= */
+  const app = document.getElementById('app');
+  function render() {
+    syncCur();
+    const active = document.activeElement;
+    const keepBind = active && active.dataset && active.dataset.bind;
+    if (!C) {
+      document.title = 'BiS Tracker · WoW: Forever';
+      app.innerHTML = `${renderWelcome()}<footer class="foot">Data: <a href="${GUIDES_URL}" target="_blank" rel="noopener">Wowhead class guides (WoW: Forever)</a> · Tooltips by Wowhead</footer>`;
+      return;
+    }
+    const infos = allSlotInfo();
+    const p = progress(infos);
+    const groups = planGroups(infos);
+    let body = '';
+    if (UI.tab === 'character') body = renderCharacter(infos, p, groups);
+    else if (UI.tab === 'plan') body = renderPlan(groups);
+    else if (UI.tab === 'raid') body = renderRaid(p);
+    else if (UI.tab === 'guild') body = renderGuild();
+    else body = renderSettings();
+    document.title = `${C.name} · BiS Tracker · WoW: Forever`;
+    app.innerHTML = `
+      ${renderHeader(p)}
+      ${renderTabs(p)}
+      <main class="frame view" role="tabpanel">${body}</main>
+      <footer class="foot">Data: <a href="${esc((SPECS[specKey(C)] || {}).guide || GUIDES_URL)}" target="_blank" rel="noopener">Wowhead · ${esc(specLabel(C.cls, C.spec))} ${esc(CLASSES[C.cls].name)} BiS (WoW: Forever)</a> · Tooltips by Wowhead</footer>`;
+    if (keepBind) {
+      const el = app.querySelector(`[data-bind="${keepBind}"]`);
+      if (el) el.focus();
+    }
+    const whApi = (window.WH && window.WH.Tooltips) || window.$WowheadPower;
+    if (whApi && whApi.refreshLinks) {
+      try { whApi.refreshLinks(); } catch { /* ignore */ }
+    }
+  }
+
+  /* ================= toast ================= */
+  const toastEl = document.getElementById('toast');
+  let toastTimer = null;
+  function toast(html, undo) {
+    toastEl.innerHTML = `<span>${html}</span>${undo ? '<button class="btn sm" data-undo>Undo</button>' : ''}`;
+    toastEl.hidden = false;
+    toastEl.style.animation = 'none'; void toastEl.offsetWidth; toastEl.style.animation = '';
+    const b = toastEl.querySelector('[data-undo]');
+    if (b) b.onclick = () => { undo(); toastEl.hidden = true; };
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.hidden = true; }, 6000);
+  }
+
+  /* ================= events ================= */
+  function switchChar(id) {
+    if (!L.chars[id]) return;
+    L.active = id; persist(); syncCur();
+    UI.slot = 'head';
+    render();
+  }
+  function deleteChar(id) {
+    const c = L.chars[id];
+    if (!c || !confirm(`Delete ${c.name}? Their gear progress is removed from this computer${cloud.user ? ' and the cloud' : ''}. This cannot be undone.`)) return;
+    delete L.chars[id];
+    syncCur();
+    persist();
+    queuePush(id);
+    toast(`${esc(c.name)} deleted`);
+    render();
+  }
+
+  const actions = {
+    tab(b) {
+      UI.tab = b.dataset.tab;
+      history.replaceState(null, '', '#' + UI.tab);
+      render();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    slot(b) {
+      UI.slot = b.dataset.slot;
+      render();
+      if (window.innerWidth <= 1020) {
+        const panel = app.querySelector('.char-layout > section:last-child');
+        if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    },
+    have(b) {
+      const it = findItem(b.dataset.id);
+      if (!it) return;
+      const before = JSON.stringify({ have: C.have, skip: C.skip, wish: C.wish });
+      const undo = () => { const o = JSON.parse(before); C.have = o.have; C.skip = o.skip; C.wish = o.wish; commit(); };
+      if (C.have[it.id]) {
+        delete C.have[it.id];
+        commit();
+        toast(`Removed <b class="q${quality(it)}">${esc(it.name)}</b>`, undo);
+        return;
+      }
+      C.have[it.id] = true;
+      delete C.skip[it.id];
+      delete C.wish[it.id];
+      commit();
+      const inf = slotInfo(it.slot);
+      const msg = inf.done === inf.cap
+        ? `<b class="q${quality(it)}">${esc(it.name)}</b>, ${esc(slotName(it.slot))} is done ✓`
+        : `<b class="q${quality(it)}">${esc(it.name)}</b> looted!`;
+      toast(msg, undo);
+    },
+    skip(b) {
+      const it = findItem(b.dataset.id);
+      if (!it) return;
+      if (C.skip[it.id]) delete C.skip[it.id]; else { C.skip[it.id] = true; delete C.wish[it.id]; }
+      commit();
+    },
+    wish(b) {
+      const it = findItem(b.dataset.id);
+      if (!it) return;
+      if (C.wish[it.id]) delete C.wish[it.id]; else { C.wish[it.id] = true; delete C.skip[it.id]; }
+      commit();
+      toast(C.wish[it.id] ? `★ <b class="q${quality(it)}">${esc(it.name)}</b> is on your wishlist${G.approved ? ': your guild sees it' : ''}` : `Removed from your wishlist`);
+    },
+    delcustom(b) {
+      const it = findItem(b.dataset.id);
+      if (!it || !confirm(`Remove "${it.name}"?`)) return;
+      C.custom = C.custom.filter(c => String(c.id) !== String(it.id));
+      delete C.have[it.id]; delete C.skip[it.id];
+      commit();
+    },
+    run(b) {
+      const k = b.dataset.inst;
+      C.runs[k] = Math.max(0, (C.runs[k] || 0) + Number(b.dataset.d));
+      commit();
+    },
+    toggleside() { C.showSide = !C.showSide; commit(); },
+    rule(b) {
+      const r = RULE_BY_KEY[b.dataset.key];
+      if (!r) return;
+      const before = progress(allSlotInfo());
+      C.rules[r.key] = !C.rules[r.key];
+      commit();
+      const after = progress(allSlotInfo());
+      const n = guideItems(C).filter(i => i.cat === r.key && !isOwned(i)).length;
+      const change = after.ups !== before.ups ? ` Upgrades to chase: ${before.ups} → ${after.ups}.` : '';
+      toast(C.rules[r.key]
+        ? `<b>${esc(r.label)}</b> is on: ${plural(n, 'item')} hidden.${change}`
+        : `<b>${esc(r.label)}</b> is off: ${plural(n, 'item')} back on your list.${change}`);
+    },
+    cl(b) { const x = C.checklist.find(c => c.id === b.dataset.id); if (x) { x.done = !x.done; commit(); } },
+    cldel(b) { C.checklist = C.checklist.filter(c => c.id !== b.dataset.id); commit(); },
+    clreset() { C.checklist.forEach(c => { c.done = false; }); commit(); },
+    ench(b) { const k = b.dataset.key; if (C.enchants[k]) delete C.enchants[k]; else C.enchants[k] = true; commit(); },
+    pick(b) { switchChar(b.dataset.id); },
+    delchar(b) { deleteChar(b.dataset.id); },
+    addchar() { UI.addChar = true; render(); const f = app.querySelector('form[data-form="newchar"] input[name="name"]'); if (f) f.focus(); },
+    cancelnew() { UI.addChar = false; render(); },
+    syncnow() { for (const id of Object.keys(L.chars)) dirty.add(id); profileDirty = true; flush(); },
+    signin() { signIn(); },
+    signout() { signOutCloud(); },
+    copyexport() { copyField('exportCode', 'Backup code copied'); },
+    reset() {
+      if (!confirm(`Reset ALL of ${C.name}'s progress (items, wishlist, runs, checklist, notes)? This cannot be undone.`)) return;
+      const keep = { id: C.id, name: C.name, race: C.race, cls: C.cls, spec: C.spec, weapon: C.weapon };
+      L.chars[C.id] = migrateChar(keep, C.id);
+      syncCur();
+      commit();
+      toast('Progress reset');
+    },
+    gwish() { UI.gwish = !UI.gwish; render(); },
+    gcopy() { copyField('inviteLink', 'Invite link copied'); },
+    grotate() { if (confirm('Make a new invite link? The old link stops working.')) guildOp(rotateInvite); },
+    gapprove(b) { guildOp(() => setMember(b.dataset.uid, { status: 'member' })); },
+    gpromote(b) {
+      const m = G.members.find(x => x.uid === b.dataset.uid);
+      if (m) guildOp(() => setMember(m.uid, { status: m.status === 'officer' ? 'member' : 'officer' }));
+    },
+    gkick(b) {
+      const m = G.members.find(x => x.uid === b.dataset.uid);
+      if (m && confirm(m.status === 'pending' ? `Decline ${m.name}'s request?` : `Remove ${m.name} from the guild?`)) guildOp(() => removeMember(m.uid));
+    },
+    gleave() {
+      const pending = G.me && G.me.status === 'pending';
+      if (confirm(pending ? 'Cancel your join request?' : `Leave ${G.guild ? G.guild.name : 'the guild'}? Your characters disappear from the guild page.`)) guildOp(leaveGuild);
+    },
+    gdisband() {
+      if (confirm(`Disband ${G.guild ? G.guild.name : 'the guild'}? Everyone is removed and the guild page is gone. This cannot be undone.`)) guildOp(disbandGuild);
+    },
+    gclear() { guildOp(() => setProfile({ guild: null })); },
+    gjoincancel() { UI.join = null; history.replaceState(null, '', '#guild'); render(); },
+  };
+  function copyField(id, msg) {
+    const ta = document.getElementById(id);
+    if (!ta) return;
+    const done = () => toast(msg);
+    if (navigator.clipboard) navigator.clipboard.writeText(ta.value).then(done, () => { ta.select(); document.execCommand('copy'); done(); });
+    else { ta.select(); document.execCommand('copy'); done(); }
+  }
+
+  app.addEventListener('click', e => {
+    const b = e.target.closest('[data-act]');
+    if (!b || !app.contains(b)) return;
+    const fn = actions[b.dataset.act];
+    if (fn) { e.preventDefault(); fn(b, e); }
+  });
+
+  app.addEventListener('change', e => {
+    const t = e.target;
+    if (t.dataset.nc) { updateNewCharForm(t.form, t.dataset.nc); return; }
+    switch (t.dataset.bind) {
+      case 'charName': C.name = t.value.trim().slice(0, 24) || C.name; commit(); break;
+      case 'reals': C.reals = Math.max(0, parseInt(t.value, 10) || 0); commit(); break;
+      case 'raidDay': L.prefs.raid.day = Number(t.value); commitPrefs(); break;
+      case 'raidTime': if (t.value) { L.prefs.raid.time = t.value; commitPrefs(); } break;
+      case 'activeChar':
+        if (t.value === '__new') { UI.tab = 'settings'; UI.addChar = true; history.replaceState(null, '', '#settings'); render(); const f = app.querySelector('form[data-form="newchar"] input[name="name"]'); if (f) f.focus(); }
+        else switchChar(t.value);
+        break;
+      case 'spec':
+        if (SPECS[`${C.cls}-${t.value}`]) { C.spec = t.value; if (!CLASSES[C.cls].no2h) C.weapon = defaultWeapon(C.cls, C.spec); UI.slot = 'head'; commit(); toast(`${esc(C.name)} is now ${esc(specLabel(C.cls, C.spec))}. Items you ticked stay ticked.`); }
+        break;
+      case 'weapon': C.weapon = t.value === '1h' ? '1h' : '2h'; UI.slot = 'head'; commit(); break;
+      case 'race': if (RACES[t.value]) { C.race = t.value; commit(); } break;
+      case 'gfilter': UI.gfilter = t.value; render(); break;
+      default: break;
+    }
+  });
+  app.addEventListener('input', e => {
+    if (e.target.dataset.bind === 'notes') { C.notes = e.target.value; commit({ silent: true }); }
+  });
+  app.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.target.dataset.bind === 'charName') e.target.blur();
+  });
+
+  app.addEventListener('submit', async e => {
+    const f = e.target;
+    const kind = f.dataset.form;
+    if (!kind) return;
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(f).entries());
+    if (kind === 'newchar') {
+      const name = String(data.name || '').trim().slice(0, 24);
+      if (!name || !RACES[data.race] || !RACES[data.race].classes.includes(data.cls) || !SPECS[`${data.cls}-${data.spec}`]) return;
+      const c = newChar({ name, race: data.race, cls: data.cls, spec: data.spec, weapon: data.weapon });
+      L.chars[c.id] = c;
+      L.active = c.id;
+      UI.addChar = false;
+      UI.slot = 'head';
+      if (UI.tab === 'settings') { UI.tab = 'character'; history.replaceState(null, '', '#character'); }
+      syncCur();
+      commit({ id: c.id });
+      toast(`Welcome, <b style="color:${classColor(c.cls)}">${esc(c.name)}</b>!`);
+    } else if (kind === 'custom') {
+      const wh = parseInt(data.wh, 10) || null;
+      const item = {
+        id: 'c' + Date.now().toString(36), name: String(data.name).trim().slice(0, 60), slot: data.slot,
+        r: RANKS[data.r] ? data.r : 'BiS', wh,
+        instName: String(data.instName || '').trim().slice(0, 40) || 'Custom',
+        bossName: String(data.bossName || '').trim().slice(0, 40),
+      };
+      if (!item.name || !SLOT_BY_KEY[item.slot]) return;
+      let found = !wh;
+      if (wh) {
+        try {
+          const res = await fetch(`https://nether.wowhead.com/forever/tooltip/item/${wh}`);
+          if (res.ok) {
+            const j = await res.json();
+            item.q = Number(j.quality ?? 1);
+            item.icon = String(j.icon || '').replace(/[^a-z0-9_-]/gi, '') || undefined;
+            found = true;
+          }
+        } catch { /* offline or blocked: keep question-mark icon */ }
+      }
+      C.custom.push(item);
+      commit();
+      toast(found
+        ? `Added <b class="q${item.q ?? 1}">${esc(item.name)}</b> to ${esc(slotName(item.slot))}`
+        : `Added <b>${esc(item.name)}</b>. Wowhead has no WoW: Forever item #${wh} (yet), so it gets a ? icon.`);
+    } else if (kind === 'cl') {
+      const t = String(data.t || '').trim().slice(0, 80);
+      if (!t) return;
+      C.checklist.push({ id: 'u' + Date.now().toString(36), t, done: false });
+      commit();
+      const inp = app.querySelector('form[data-form="cl"] input');
+      if (inp) inp.focus();
+    } else if (kind === 'import') {
+      try {
+        const s = JSON.parse(decodeURIComponent(escape(atob(String(data.code || '').trim()))));
+        if (s && s.v === 2 && s.chars) {
+          const st = migrateStore(s);
+          const n = Object.keys(st.chars).length;
+          if (!confirm(`Import ${plural(n, 'character')}? Characters with the same name on this computer are replaced; others are kept.`)) return;
+          for (const c of Object.values(st.chars)) {
+            const same = Object.values(L.chars).find(x => x.name === c.name && x.id !== c.id);
+            if (same) { delete L.chars[same.id]; queuePush(same.id); }
+            L.chars[c.id] = c; c.updatedAt = Date.now(); queuePush(c.id);
+          }
+          L.prefs = st.prefs; L.prefs.updatedAt = Date.now(); profileDirty = true;
+          L.active = st.active && L.chars[st.active] ? st.active : L.active;
+        } else {
+          const c = migrateChar(s, C ? C.id : 'main');
+          if (!confirm(`Replace ${C ? C.name : 'your character'}'s progress with the imported one?`)) return;
+          L.chars[c.id] = c; L.active = c.id; c.updatedAt = Date.now(); queuePush(c.id);
+        }
+        syncCur(); persist(); render();
+        toast('Progress imported');
+      } catch {
+        alert("That code doesn't look right. Copy the whole backup code and try again.");
+      }
+    } else if (kind === 'gcreate') {
+      const name = String(data.name || '').trim().slice(0, 40);
+      const me = String(data.me || '').trim().slice(0, 24);
+      if (name && me) guildOp(() => createGuild(name, me));
+    } else if (kind === 'gjoin') {
+      const me = String(data.name || '').trim().slice(0, 24);
+      if (me && UI.join) guildOp(() => joinGuild(UI.join.gid, UI.join.code, me));
+    }
+  });
+
+  /* ================= cloud (Firebase: Google sign-in + Firestore) ================= */
   const FB_VER = '13.4.0';
   const FB_URL = m => `https://www.gstatic.com/firebasejs/${FB_VER}/firebase-${m}.js`;
   const cloudReady = typeof FIREBASE_CONFIG === 'object' && !!FIREBASE_CONFIG && !!FIREBASE_CONFIG.apiKey;
-  const syncUI = { status: 'off', msg: cloudReady ? 'Connecting…' : 'Cloud sync is not set up yet.', at: null, user: null, loading: cloudReady };
-  let fb = null;          // { auth, db, authM, fsM }
-  let unsub = null;       // Firestore listener
-  let firstSnapshot = true;
+  const cloud = { status: 'off', msg: cloudReady ? 'Connecting…' : 'Cloud sync is not set up yet.', at: null, user: null, loading: cloudReady };
+  let fb = null;                 // { auth, db, authM, fsM }
+  let subs = [];                 // account listeners
+  let gsubs = [];                // guild listeners
+  let gApprovedSubs = [];        // listeners only for approved members
+  let firstChars = true;
+  const dirty = new Set();
+  let profileDirty = false;
   let pushTimer = null, pushing = false, again = false;
 
   function syncPillInner() {
     let label;
     if (!cloudReady) label = 'This browser only';
-    else if (syncUI.loading) label = 'Connecting…';
-    else if (!syncUI.user) label = 'Sign in to sync';
-    else label = { ok: 'Synced', syncing: 'Syncing…', pending: 'Saving…', error: 'Sync error', off: 'Synced' }[syncUI.status] || 'Synced';
+    else if (cloud.loading) label = 'Connecting…';
+    else if (!cloud.user) label = 'Sign in to sync';
+    else label = { ok: 'Synced', syncing: 'Syncing…', pending: 'Saving…', error: 'Sync error', off: 'Synced' }[cloud.status] || 'Synced';
     return `<span class="dot"></span>${label}`;
   }
   function setSync(status, msg) {
-    syncUI.status = status; syncUI.msg = msg; syncUI.at = new Date();
+    cloud.status = status; cloud.msg = msg; cloud.at = new Date();
     document.querySelectorAll('[data-sync-pill]').forEach(el => { el.className = `sync-pill ${status}`; el.innerHTML = syncPillInner(); });
     const box = document.getElementById('syncBox');
     if (box) box.innerHTML = syncBoxInner();
@@ -517,90 +1306,159 @@
     fb = { auth: authM.getAuth(app), db: fsM.getFirestore(app), authM, fsM };
     return fb;
   }
-  // Layout: users/{uid}/characters/{charId}. This tracker uses one character, 'main';
-  // a guild version can add more characters per account without moving any data.
-  const MAIN_CHAR = 'main';
-  const charDoc = uid => fb.fsM.doc(fb.db, 'users', uid, 'characters', MAIN_CHAR);
+  // Layout: users/{uid} (prefs, guild) and users/{uid}/characters/{charId}.
+  // Guilds: guilds/{gid} (name, owner), /secret/invite (code), /members/{uid} (name, status), /chars/{uid}_{charId} (shared summary).
+  const uid = () => cloud.user && cloud.user.uid;
+  const ref = (...p) => fb.fsM.doc(fb.db, ...p);
+  const col = (...p) => fb.fsM.collection(fb.db, ...p);
+  const charRef = id => ref('users', uid(), 'characters', id);
+  const profileRef = () => ref('users', uid());
+  const setProfile = data => fb.fsM.setDoc(profileRef(), { ...data, updatedAt: Date.now() }, { merge: true });
+  const syncedIds = () => (L.synced[uid()] = L.synced[uid()] || {});
+
+  function stopAll(list) { for (const u of list) { try { u(); } catch { /* ignore */ } } list.length = 0; }
 
   async function initCloud() {
     if (!cloudReady) return;
     try {
       await loadFirebase();
-      fb.authM.onAuthStateChanged(fb.auth, user => {
-        syncUI.loading = false;
-        if (unsub) { unsub(); unsub = null; }
-        syncUI.user = user ? { uid: user.uid, name: user.displayName || 'you' } : null;
-        if (user) {
-          firstSnapshot = true;
-          setSync('syncing', 'Loading your progress…');
-          listen(user.uid);
-        } else {
-          setSync('off', 'Not signed in on this computer.');
-        }
-        render();
-      });
+      fb.authM.onAuthStateChanged(fb.auth, onAuth);
     } catch (e) {
-      syncUI.loading = false;
+      cloud.loading = false;
       setSync('error', 'Could not load Google sign-in: ' + ((e && e.message) || e));
+      render();
     }
   }
 
-  function applyRemote(d, msg) {
+  function onAuth(user) {
+    cloud.loading = false;
+    stopAll(subs);
+    setGuild(null);
+    cloud.user = user ? { uid: user.uid, name: user.displayName || 'you' } : null;
+    if (!user) { setSync('off', 'Not signed in on this computer.'); render(); return; }
+    if (L.owner && L.owner !== user.uid) {
+      // characters this browser synced for another Google account stay with that account
+      const other = L.synced[L.owner] || {};
+      for (const id of Object.keys(other)) delete L.chars[id];
+      syncCur();
+    }
+    L.owner = user.uid;
+    persist();
+    firstChars = true;
+    G.loading = true;
+    setSync('syncing', 'Loading your characters…');
+    subs.push(fb.fsM.onSnapshot(col('users', user.uid, 'characters'), onChars, e => setSync('error', fsErr(e))));
+    subs.push(fb.fsM.onSnapshot(profileRef(), onProfile, e => { G.loading = false; setSync('error', fsErr(e)); }));
+    render();
+  }
+
+  function parseRemote(r, id) {
     try {
-      S = migrate(JSON.parse(d.data));
-      persist(); render();
-      setSync('ok', msg);
-    } catch { setSync('error', 'The saved cloud progress could not be read.'); }
+      const c = migrateChar(JSON.parse(r.data), id);
+      c.updatedAt = Number(r.updatedAt) || c.updatedAt;
+      return c;
+    } catch { return null; }
   }
 
-  function listen(uid) {
-    unsub = fb.fsM.onSnapshot(charDoc(uid), snap => {
-      if (snap.metadata.hasPendingWrites) return; // echo of our own save
-      const d = snap.exists() ? snap.data() : null;
-      const wasFirst = firstSnapshot;
-      firstSnapshot = false;
-      if (!d || typeof d.data !== 'string') { // nothing in the cloud yet: upload this computer's progress
-        if (!S.updatedAt) { S.updatedAt = Date.now(); persist(); }
-        push();
-        return;
+  function onChars(snap) {
+    const first = firstChars;
+    firstChars = false;
+    const seen = new Set();
+    const changed = new Set();
+    let removed = false;
+    for (const d of snap.docs) {
+      seen.add(d.id);
+      syncedIds()[d.id] = true;
+      if (d.metadata && d.metadata.hasPendingWrites) continue; // echo of our own save
+      const r = d.data();
+      const rAt = Number(r.updatedAt) || 0;
+      const local = L.chars[d.id];
+      if (!local || rAt > local.updatedAt) {
+        const c = parseRemote(r, d.id);
+        if (c) { L.chars[d.id] = c; changed.add(d.id); }
+      } else if (rAt < local.updatedAt) {
+        const useRemote = first && confirm(
+          `${local.name} has saved progress in the cloud (last saved ${new Date(rAt).toLocaleString()}) and different progress on this computer.\n\n` +
+          'OK = load the cloud progress on this computer (recommended)\nCancel = replace the cloud progress with this computer\'s');
+        const c = useRemote ? parseRemote(r, d.id) : null;
+        if (c) { L.chars[d.id] = c; changed.add(d.id); } else dirty.add(d.id);
       }
-      const remoteAt = Number(d.updatedAt) || 0;
-      if (remoteAt > S.updatedAt) {
-        applyRemote(d, wasFirst ? 'Loaded your progress from the cloud.' : 'Updated from your other computer.');
-      } else if (remoteAt < S.updatedAt) {
-        const useRemote = wasFirst && confirm(
-          `You already have saved progress in the cloud (last saved ${new Date(remoteAt).toLocaleString()}).\n\n` +
-          'OK = load that progress on this computer (recommended)\nCancel = replace it with this computer\'s progress');
-        if (useRemote) applyRemote(d, 'Loaded your progress from the cloud.');
-        else push();
-      } else {
-        setSync('ok', 'Up to date.');
-      }
-    }, e => setSync('error', fsErr(e)));
+    }
+    for (const id of Object.keys(L.chars)) {
+      if (seen.has(id) || dirty.has(id)) continue;
+      // synced before but gone from the cloud: deleted on another computer
+      if (syncedIds()[id]) { delete L.chars[id]; delete syncedIds()[id]; removed = true; }
+      else dirty.add(id); // new on this computer: upload
+    }
+    syncCur();
+    persist();
+    if (dirty.size) queuePush();
+    else setSync('ok', first ? 'Characters loaded from the cloud.' : 'Up to date.');
+    if (changed.size || removed || first) render();
+    if (G.approved) for (const id of changed) publishCard(L.chars[id]).catch(() => {});
   }
 
-  function queuePush() {
-    if (!syncUI.user) return;
+  function onProfile(snap) {
+    const d = snap.exists() ? snap.data() : {};
+    const rp = obj(d.prefs);
+    if ((Number(rp.updatedAt) || 0) > (L.prefs.updatedAt || 0) && rp.raid) {
+      L.prefs = { raid: { day: Number(rp.raid.day) % 7, time: String(rp.raid.time || '20:00') }, updatedAt: Number(rp.updatedAt) };
+      persist();
+      render();
+    } else if ((L.prefs.updatedAt || 0) > (Number(rp.updatedAt) || 0)) {
+      profileDirty = true;
+      queuePush();
+    }
+    setGuild(d.guild || null);
+    G.loading = false;
+    if (UI.join && !UI.join.name) loadInviteName();
+    render();
+  }
+
+  function queuePush(id) {
+    if (id) dirty.add(id);
+    if (!cloud.user || !fb) return;
     clearTimeout(pushTimer);
     setSync('pending', 'Saving…');
-    pushTimer = setTimeout(push, 800);
+    pushTimer = setTimeout(flush, 800);
   }
-  async function push() {
-    if (!syncUI.user || !fb) return;
+  async function flush() {
+    if (!cloud.user || !fb) return;
     clearTimeout(pushTimer); pushTimer = null;
     if (pushing) { again = true; return; }
     pushing = true;
     setSync('syncing', 'Saving…');
+    const ids = [...dirty];
+    dirty.clear();
+    const prefs = profileDirty;
+    profileDirty = false;
     try {
-      await fb.fsM.setDoc(charDoc(syncUI.user.uid), {
-        v: 1, ...CHARACTER, name: S.charName, updatedAt: S.updatedAt, data: JSON.stringify(S), savedAt: fb.fsM.serverTimestamp(),
-      });
+      for (const id of ids) {
+        const c = L.chars[id];
+        if (!c) {
+          await fb.fsM.deleteDoc(charRef(id));
+          delete syncedIds()[id];
+          if (G.approved) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'chars', `${uid()}_${id}`)).catch(() => {});
+          continue;
+        }
+        await fb.fsM.setDoc(charRef(id), {
+          v: 2, name: c.name, race: c.race, faction: FACTIONS[factionOf(c)], cls: c.cls, spec: c.spec, level: 60,
+          updatedAt: c.updatedAt, data: JSON.stringify(c), savedAt: fb.fsM.serverTimestamp(),
+        });
+        syncedIds()[id] = true;
+        // the guild copy is secondary: if the guild refuses it (just removed, say), your own save still counts
+        if (G.approved) await publishCard(c).catch(() => {});
+      }
+      if (prefs) await setProfile({ prefs: L.prefs });
+      persist();
       setSync('ok', 'Saved to the cloud.');
     } catch (e) {
+      ids.forEach(id => dirty.add(id));
+      if (prefs) profileDirty = true;
       setSync('error', fsErr(e));
     } finally {
       pushing = false;
-      if (again) { again = false; push(); }
+      if (again) { again = false; flush(); }
     }
   }
 
@@ -618,290 +1476,165 @@
     }
   }
   async function signOutCloud() {
-    if (!fb || !confirm('Sign out on this computer? Your progress stays saved here and in the cloud.')) return;
-    if (pushTimer) await push();
+    if (!fb || !confirm('Sign out on this computer? Your characters stay saved here and in the cloud.')) return;
+    if (pushTimer || dirty.size) await flush();
     await fb.authM.signOut(fb.auth);
   }
 
   function syncBoxInner() {
-    const time = syncUI.at ? ` · ${syncUI.at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
+    const time = cloud.at ? ` · ${cloud.at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
     if (!cloudReady) {
-      return `<div class="syncstate">${esc(syncUI.msg)}</div>
+      return `<div class="syncstate">${esc(cloud.msg)}</div>
         <p>Progress is saved in this browser. Use the backup code below to move it by hand.</p>`;
     }
-    if (syncUI.loading) return `<div class="syncstate">Connecting…</div>`;
-    if (syncUI.user) {
-      return `<div class="syncstate ${syncUI.status}">● ${esc(syncUI.msg)}${time}</div>
-        <p>Signed in as <b>${esc(syncUI.user.name)}</b>. Every change is saved to the cloud straight away and shows up on your other computers, even while both are open.</p>
+    if (cloud.loading) return `<div class="syncstate">Connecting…</div>`;
+    if (cloud.user) {
+      return `<div class="syncstate ${cloud.status}">● ${esc(cloud.msg)}${time}</div>
+        <p>Signed in as <b>${esc(cloud.user.name)}</b>. Every change is saved to the cloud straight away and shows up on your other computers, even while both are open.</p>
         <div class="row"><button class="btn" data-act="syncnow">Sync now</button><button class="btn dark" data-act="signout">Sign out</button></div>`;
     }
-    return `${syncUI.status === 'error' ? `<div class="syncstate error">${esc(syncUI.msg)}</div>` : ''}
-      <p>Sign in with Google on every computer you play on and your progress follows you. Nothing to copy or paste, and only you can see your data.</p>
+    return `${cloud.status === 'error' ? `<div class="syncstate error">${esc(cloud.msg)}</div>` : ''}
+      <p>Sign in with Google on every computer you play on and your characters follow you. Nothing to copy or paste. Only you can see your progress; your guild sees what you share there.</p>
       <div class="row"><button class="btn gbtn" data-act="signin"><span class="g">G</span> Sign in with Google</button></div>
       <p class="fineprint">Google asks which account to use. Pick the same one on every computer.</p>`;
   }
 
-  function rulesCard() {
-    return `<section class="frame">
-        <div class="frame-title">Your rules<small>Which gear sources to leave out</small></div>
-        ${RULES.map(r => {
-          const on = !!S.rules[r.key];
-          const n = ITEMS.filter(i => i.cat === r.key).length;
-          return `<button class="rule" data-act="rule" data-key="${r.key}" role="switch" aria-checked="${on}">
-            <span class="check ${on ? 'on' : ''}">✓</span>
-            <b>${esc(r.label)}</b>
-            <small>${esc(r.desc)} (${plural(n, 'item')} in the guide.)</small>
-          </button>`;
-        }).join('')}
-        <p class="fineprint" style="margin-top:10px">Hidden items stay visible per slot, greyed out under "Hidden by your rules". Items you already own always count.</p>
-      </section>`;
+  /* ---------- guild sync ---------- */
+  function setGuild(gid) {
+    if (gid === G.gid && (gid || !G.removed)) return;
+    stopAll(gsubs); stopAll(gApprovedSubs);
+    Object.assign(G, { gid, guild: null, me: null, members: [], cards: [], invite: null, approved: false, officer: false, removed: false, publishSoon: false });
+    if (!gid || !fb || !cloud.user) return;
+    gsubs.push(fb.fsM.onSnapshot(ref('guilds', gid), s => { G.guild = s.exists() ? s.data() : null; render(); }, () => {}));
+    gsubs.push(fb.fsM.onSnapshot(ref('guilds', gid, 'members', uid()), onMyMember, e => setSync('error', fsErr(e))));
   }
-
-  function renderSettings() {
-    return `<div class="settings">
-      ${rulesCard()}
-      <section class="frame">
-        <div class="frame-title">Cloud sync<small>Same progress on every computer</small></div>
-        <div id="syncBox">${syncBoxInner()}</div>
-      </section>
-      <section class="frame">
-        <div class="frame-title">Raid night<small>Used for the countdown</small></div>
-        <div class="row"><label for="raidDay">Day</label>
-          <select id="raidDay" data-bind="raidDay">${DAYS.map((d, i) => `<option value="${i}" ${Number(S.raid.day) === i ? 'selected' : ''}>${d}</option>`).join('')}</select>
-          <label for="raidTime">Time</label><input id="raidTime" type="time" data-bind="raidTime" value="${esc(S.raid.time)}">
-        </div>
-        <div class="frame-title" style="margin-top:18px">Backup<small>Copy your progress by hand</small></div>
-        <p>Copy this code and paste it on another computer under Import. Works without signing in.</p>
-        <textarea readonly id="exportCode" aria-label="Export code">${esc(exportCode())}</textarea>
-        <div class="row" style="margin-top:8px"><button class="btn dark" data-act="copyexport">Copy code</button></div>
-        <form data-form="import"><textarea name="code" placeholder="Paste a backup code here…" aria-label="Import code"></textarea>
-          <div class="row" style="margin-top:8px"><button class="btn" type="submit">Import</button></div></form>
-      </section>
-      <section class="frame">
-        <div class="frame-title">About<small>Where the data comes from</small></div>
-        <p>Gear list from the <a href="${GUIDE_URL}" target="_blank" rel="noopener">Wowhead Shadow Priest BiS guide for WoW: Forever</a> by Jereico (Phase 1, updated 2026/12/08).</p>
-        <p>Always filtered for you: Undead (Horde) quests and reputations, and a 2H staff (no one-handers or off-hands). Your rules on top of that: ${esc(rulesSummary())}.</p>
-        <p>Started with: Felcloth Shoulders and Hands of Power.</p>
-        <div class="row"><button class="btn dark" data-act="reset">Reset all progress</button></div>
-      </section>
-    </div>`;
-  }
-
-  function exportCode() {
-    return btoa(unescape(encodeURIComponent(JSON.stringify(S))));
-  }
-
-  /* ================= render ================= */
-  const app = document.getElementById('app');
-  function render() {
-    const infos = allSlotInfo();
-    const p = progress(infos);
-    const groups = planGroups(infos);
-    let body = '';
-    if (UI.tab === 'character') body = renderCharacter(infos, p, groups);
-    else if (UI.tab === 'plan') body = renderPlan(infos, groups);
-    else if (UI.tab === 'raid') body = renderRaid(p);
-    else body = renderSettings();
-
-    const active = document.activeElement;
-    const keepBind = active && active.dataset && active.dataset.bind;
-    app.innerHTML = `
-      ${renderHeader(p)}
-      ${renderTabs(p)}
-      <main class="frame view" role="tabpanel">${body}</main>
-      <footer class="foot">Data: <a href="${GUIDE_URL}" target="_blank" rel="noopener">Wowhead · Shadow Priest BiS (WoW: Forever)</a> · Tooltips by Wowhead · Made for one very shadowy priest.</footer>`;
-    if (keepBind) {
-      const el = app.querySelector(`[data-bind="${keepBind}"]`);
-      if (el) el.focus();
-    }
-    const whApi = (window.WH && window.WH.Tooltips) || window.$WowheadPower;
-    if (whApi && whApi.refreshLinks) {
-      try { whApi.refreshLinks(); } catch { /* ignore */ }
-    }
-  }
-
-  /* ================= toast ================= */
-  const toastEl = document.getElementById('toast');
-  let toastTimer = null;
-  function toast(html, undo) {
-    toastEl.innerHTML = `<span>${html}</span>${undo ? '<button class="btn sm" data-undo>Undo</button>' : ''}`;
-    toastEl.hidden = false;
-    toastEl.style.animation = 'none'; void toastEl.offsetWidth; toastEl.style.animation = '';
-    const b = toastEl.querySelector('[data-undo]');
-    if (b) b.onclick = () => { undo(); toastEl.hidden = true; };
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { toastEl.hidden = true; }, 6000);
-  }
-
-  /* ================= events ================= */
-  const actions = {
-    tab(b) {
-      UI.tab = b.dataset.tab;
-      history.replaceState(null, '', '#' + UI.tab);
+  function onMyMember(snap) {
+    const wasApproved = G.approved;
+    const wasOfficer = G.officer;
+    if (!snap.exists()) {
+      stopAll(gApprovedSubs);
+      Object.assign(G, { me: null, members: [], cards: [], invite: null, approved: false, officer: false, removed: true, publishSoon: false });
       render();
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    },
-    slot(b) {
-      UI.slot = b.dataset.slot;
-      render();
-      if (window.innerWidth <= 1020) {
-        const panel = app.querySelector('.char-layout > section:last-child');
-        if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
-    },
-    have(b) {
-      const it = findItem(b.dataset.id);
-      if (!it) return;
-      const before = JSON.stringify({ have: S.have, skip: S.skip });
-      const undo = () => { const o = JSON.parse(before); S.have = o.have; S.skip = o.skip; commit(); };
-      if (S.have[it.id]) {
-        delete S.have[it.id];
-        commit();
-        toast(`Removed <b class="q${quality(it)}">${esc(it.name)}</b>`, undo);
-        return;
-      }
-      S.have[it.id] = true;
-      delete S.skip[it.id];
-      commit();
-      const inf = slotInfo(it.slot);
-      const slotName = SLOT_BY_KEY[it.slot].name;
-      const msg = inf.done === inf.cap
-        ? `<b class="q${quality(it)}">${esc(it.name)}</b>, ${esc(slotName)} is done ✓`
-        : `<b class="q${quality(it)}">${esc(it.name)}</b> looted!`;
-      toast(msg, undo);
-    },
-    skip(b) {
-      const it = findItem(b.dataset.id);
-      if (!it) return;
-      if (S.skip[it.id]) delete S.skip[it.id]; else S.skip[it.id] = true;
-      commit();
-    },
-    delcustom(b) {
-      const it = findItem(b.dataset.id);
-      if (!it || !confirm(`Remove "${it.name}"?`)) return;
-      S.custom = S.custom.filter(c => String(c.id) !== String(it.id));
-      delete S.have[it.id]; delete S.skip[it.id];
-      commit();
-    },
-    run(b) {
-      const k = b.dataset.inst;
-      S.runs[k] = Math.max(0, (S.runs[k] || 0) + Number(b.dataset.d));
-      commit();
-    },
-    toggleside() { S.showSide = !S.showSide; commit(); },
-    rule(b) {
-      const r = RULE_BY_KEY[b.dataset.key];
-      if (!r) return;
-      const before = progress();
-      S.rules[r.key] = !S.rules[r.key];
-      commit();
-      const after = progress();
-      const n = ITEMS.filter(i => i.cat === r.key && !isOwned(i)).length;
-      const diff = after.ups - before.ups;
-      const change = diff ? ` Upgrades to chase: ${before.ups} → ${after.ups}.` : '';
-      toast(S.rules[r.key]
-        ? `<b>${esc(r.label)}</b> is on: ${plural(n, 'item')} hidden.${change}`
-        : `<b>${esc(r.label)}</b> is off: ${plural(n, 'item')} back on your list.${change}`);
-    },
-    cl(b) { const x = S.checklist.find(c => c.id === b.dataset.id); if (x) { x.done = !x.done; commit(); } },
-    cldel(b) { S.checklist = S.checklist.filter(c => c.id !== b.dataset.id); commit(); },
-    clreset() { S.checklist.forEach(c => { c.done = false; }); commit(); },
-    ench(b) { const k = b.dataset.key; if (S.enchants[k]) delete S.enchants[k]; else S.enchants[k] = true; commit(); },
-    syncnow() { push(); },
-    signin() { signIn(); },
-    signout() { signOutCloud(); },
-    copyexport() {
-      const ta = document.getElementById('exportCode');
-      const done = () => toast('Backup code copied');
-      if (navigator.clipboard) navigator.clipboard.writeText(ta.value).then(done, () => { ta.select(); document.execCommand('copy'); done(); });
-      else { ta.select(); document.execCommand('copy'); done(); }
-    },
-    reset() {
-      if (!confirm('Reset ALL progress (items, runs, checklist, notes)? This cannot be undone.')) return;
-      const keepName = S.charName;
-      S = defaultState(); S.charName = keepName;
-      commit();
-      toast('Progress reset');
-    },
-  };
-
-  app.addEventListener('click', e => {
-    const b = e.target.closest('[data-act]');
-    if (!b || !app.contains(b)) return;
-    const fn = actions[b.dataset.act];
-    if (fn) { e.preventDefault(); fn(b, e); }
-  });
-
-  app.addEventListener('change', e => {
-    const t = e.target;
-    switch (t.dataset.bind) {
-      case 'charName': S.charName = t.value.trim() || 'Shadow Priest'; commit(); break;
-      case 'reals': S.reals = Math.max(0, parseInt(t.value, 10) || 0); commit(); break;
-      case 'raidDay': S.raid.day = Number(t.value); commit(); break;
-      case 'raidTime': if (t.value) { S.raid.time = t.value; commit(); } break;
-      default: break;
+      return;
     }
-  });
-  app.addEventListener('input', e => {
-    if (e.target.dataset.bind === 'notes') { S.notes = e.target.value; commit({ silent: true }); }
-  });
-  app.addEventListener('keydown', e => {
-    if (e.key === 'Enter' && e.target.dataset.bind === 'charName') e.target.blur();
-  });
-
-  app.addEventListener('submit', async e => {
-    const f = e.target;
-    const kind = f.dataset.form;
-    if (!kind) return;
-    e.preventDefault();
-    const data = Object.fromEntries(new FormData(f).entries());
-    if (kind === 'custom') {
-      const wh = parseInt(data.wh, 10) || null;
-      const item = {
-        id: 'c' + Date.now().toString(36), name: String(data.name).trim().slice(0, 60), slot: data.slot,
-        r: RANKS[data.r] ? data.r : 'BiS', wh,
-        instName: String(data.instName || '').trim().slice(0, 40) || 'Custom',
-        bossName: String(data.bossName || '').trim().slice(0, 40),
-      };
-      if (!item.name) return;
-      let found = !wh;
-      if (wh) {
-        try {
-          const res = await fetch(`https://nether.wowhead.com/forever/tooltip/item/${wh}`);
-          if (res.ok) {
-            const j = await res.json();
-            item.q = Number(j.quality ?? 1);
-            item.icon = String(j.icon || '').replace(/[^a-z0-9_-]/gi, '') || undefined;
-            found = true;
-          }
-        } catch { /* offline or blocked: keep question-mark icon */ }
-      }
-      S.custom.push(item);
-      commit();
-      toast(found
-        ? `Added <b class="q${item.q ?? 1}">${esc(item.name)}</b> to ${esc(SLOT_BY_KEY[item.slot].name)}`
-        : `Added <b>${esc(item.name)}</b>. Wowhead has no WoW: Forever item #${wh} (yet), so it gets a ? icon.`);
-    } else if (kind === 'cl') {
-      const t = String(data.t || '').trim().slice(0, 80);
-      if (!t) return;
-      S.checklist.push({ id: 'u' + Date.now().toString(36), t, done: false });
-      commit();
-      const inp = app.querySelector('form[data-form="cl"] input');
-      if (inp) inp.focus();
-    } else if (kind === 'import') {
-      try {
-        const s = JSON.parse(decodeURIComponent(escape(atob(String(data.code || '').trim()))));
-        if (!confirm('Replace your current progress with the imported one?')) return;
-        S = migrate(s);
-        commit();
-        toast('Progress imported');
-      } catch {
-        alert("That code doesn't look right. Copy the whole backup code and try again.");
+    G.me = snap.data();
+    G.removed = false;
+    G.approved = ['member', 'officer', 'owner'].includes(G.me.status);
+    G.officer = ['officer', 'owner'].includes(G.me.status);
+    if (G.approved !== wasApproved || G.officer !== wasOfficer) {
+      stopAll(gApprovedSubs);
+      G.members = []; G.cards = []; G.invite = null;
+      if (G.approved) {
+        const gid = G.gid;
+        gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'members'), s => { G.members = s.docs.map(d => ({ uid: d.id, ...d.data() })); render(); }, () => {}));
+        gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'chars'), s => {
+          G.cards = s.docs.map(d => d.data()).filter(x => x && x.uid);
+          if (G.publishSoon) { G.publishSoon = false; publishAll(); } // compare with what the guild already has
+          render();
+        }, () => {}));
+        if (G.officer) gApprovedSubs.push(fb.fsM.onSnapshot(ref('guilds', gid, 'secret', 'invite'), s => { G.invite = s.exists() ? s.data().code : null; render(); }, () => {}));
+        if (!wasApproved) G.publishSoon = true;
       }
     }
-  });
+    render();
+  }
 
-  /* ================= timers & sync triggers ================= */
+  function cardOf(c) {
+    const infos = allSlotInfo(c);
+    const p = progress(infos, c);
+    const needs = new Set();
+    for (const s of activeSlots(c)) for (const it of infos[s.key].upgrades) if (!it.custom) needs.add(it.id);
+    const wish = Object.keys(c.wish).map(Number).filter(n => n && !c.have[n]);
+    return {
+      uid: uid(), charId: c.id, name: c.name, race: c.race, cls: c.cls, spec: c.spec, faction: factionOf(c),
+      pct: p.pct, done: p.done, total: p.total, needs: [...needs], wish, updatedAt: Date.now(),
+    };
+  }
+  const cardKey = x => JSON.stringify([x.name, x.race, x.cls, x.spec, x.pct, x.done, x.total, x.needs, x.wish]);
+  async function publishCard(c) {
+    if (!c || !G.gid) return;
+    const card = cardOf(c);
+    const old = G.cards.find(x => x.uid === card.uid && x.charId === card.charId);
+    if (old && cardKey(old) === cardKey(card)) return; // nothing new for the guild: save a write
+    await fb.fsM.setDoc(ref('guilds', G.gid, 'chars', `${uid()}_${c.id}`), card);
+  }
+  async function publishAll() {
+    if (!G.approved || !cloud.user) return;
+    try {
+      for (const c of Object.values(L.chars)) await publishCard(c);
+      // remove cards of characters deleted here
+      for (const card of G.cards.filter(x => x.uid === uid() && !L.chars[x.charId])) {
+        await fb.fsM.deleteDoc(ref('guilds', G.gid, 'chars', `${uid()}_${card.charId}`)).catch(() => {});
+      }
+    } catch (e) { setSync('error', fsErr(e)); }
+  }
+
+  async function guildOp(fn) {
+    try {
+      if (!fb || !cloud.user) throw new Error('Sign in first.');
+      await fn();
+    } catch (e) {
+      toast(esc(e && e.code === 'permission-denied' ? 'Not allowed: the guild refused this. The invite link may be old, or you are not an officer.' : ((e && e.message) || String(e))));
+    }
+    render();
+  }
+  const randomCode = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 56]).join('');
+
+  async function createGuild(name, me) {
+    if (G.gid) throw new Error('You are already in a guild.');
+    const gref = fb.fsM.doc(col('guilds'));
+    const gid = gref.id;
+    await fb.fsM.setDoc(gref, { name, owner: uid(), createdAt: fb.fsM.serverTimestamp() });
+    await fb.fsM.setDoc(ref('guilds', gid, 'secret', 'invite'), { code: randomCode() });
+    await fb.fsM.setDoc(ref('guilds', gid, 'members', uid()), { name: me, status: 'owner', joinedAt: fb.fsM.serverTimestamp() });
+    await setProfile({ guild: gid });
+    toast(`<b>${esc(name)}</b> is founded. Copy the invite link and send it to your guild.`);
+  }
+  async function loadInviteName() {
+    if (!UI.join || !fb || !cloud.user) return;
+    try {
+      const s = await fb.fsM.getDoc(ref('guilds', UI.join.gid));
+      UI.join.name = s.exists() ? s.data().name : 'a guild that no longer exists';
+    } catch { UI.join.name = 'a guild'; }
+    render();
+  }
+  async function joinGuild(gid, code, me) {
+    try {
+      await fb.fsM.setDoc(ref('guilds', gid, 'members', uid()), { name: me, status: 'pending', code, joinedAt: fb.fsM.serverTimestamp() });
+    } catch (e) {
+      if (e && e.code === 'permission-denied') throw new Error('This invite link no longer works. Ask your guild for a new one.');
+      throw e;
+    }
+    await setProfile({ guild: gid });
+    UI.join = null;
+    history.replaceState(null, '', '#guild');
+    toast('Request sent. You can use the tracker as usual while you wait.');
+  }
+  const setMember = (m, data) => fb.fsM.setDoc(ref('guilds', G.gid, 'members', m), data, { merge: true });
+  async function removeMember(m) {
+    for (const card of G.cards.filter(x => x.uid === m)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'chars', `${m}_${card.charId}`));
+    await fb.fsM.deleteDoc(ref('guilds', G.gid, 'members', m));
+  }
+  async function leaveGuild() {
+    const gid = G.gid;
+    if (G.approved) for (const c of new Set(Object.keys(L.chars).concat(G.cards.filter(x => x.uid === uid()).map(x => x.charId)))) {
+      await fb.fsM.deleteDoc(ref('guilds', gid, 'chars', `${uid()}_${c}`)).catch(() => {});
+    }
+    await fb.fsM.deleteDoc(ref('guilds', gid, 'members', uid()));
+    await setProfile({ guild: null });
+  }
+  async function disbandGuild() {
+    const gid = G.gid;
+    for (const card of G.cards) await fb.fsM.deleteDoc(ref('guilds', gid, 'chars', `${card.uid}_${card.charId}`)).catch(() => {});
+    for (const m of G.members.filter(x => x.uid !== uid())) await fb.fsM.deleteDoc(ref('guilds', gid, 'members', m.uid)).catch(() => {});
+    await fb.fsM.deleteDoc(ref('guilds', gid, 'secret', 'invite')).catch(() => {});
+    await fb.fsM.deleteDoc(ref('guilds', gid, 'members', uid()));
+    await fb.fsM.deleteDoc(ref('guilds', gid));
+    await setProfile({ guild: null });
+  }
+  const rotateInvite = () => fb.fsM.setDoc(ref('guilds', G.gid, 'secret', 'invite'), { code: randomCode() });
+
+  /* ================= timers & startup ================= */
   setInterval(() => {
     const el = document.getElementById('raidTimer');
     if (el) el.innerHTML = raidTimerHTML();
@@ -909,12 +1642,13 @@
     if (big) { const c = countdownParts(); big.textContent = c.text; big.classList.toggle('live', c.live); }
   }, 1000);
 
-  window.addEventListener('pagehide', () => { if (pushTimer) push(); });
+  window.addEventListener('pagehide', () => { if (pushTimer) flush(); });
   window.addEventListener('storage', e => {
-    if (e.key === LS_KEY && e.newValue) { try { S = migrate(JSON.parse(e.newValue)); render(); } catch { /* ignore */ } }
+    if (e.key === LS && e.newValue) { try { L = migrateStore(JSON.parse(e.newValue)); syncCur(); render(); } catch { /* ignore */ } }
   });
 
   try { localStorage.removeItem(LS_OLD_SYNC); } catch { /* ignore */ }
+  persist();
   render();
   initCloud();
 })();

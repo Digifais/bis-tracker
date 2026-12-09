@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""Build gear.js and meta.js from the Wowhead WoW: Forever BiS guides.
+
+Usage:  python3 -I tools/build-gear.py <cache-dir>
+
+Downloads every spec's BiS guide, reads the ranked gear tables from the guide
+markup, and looks up each item's real slot, each boss's zone and each zone's
+type through Wowhead's tooltip API. Results are cached in <cache-dir>, so a
+second run is quick. Only the standard library is used.
+"""
+import json, os, re, sys, time, urllib.request, concurrent.futures as cf
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CACHE = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, '.cache')
+WH = 'https://www.wowhead.com/forever/guide/classes/'
+UA = {'User-Agent': 'Mozilla/5.0 (gear-tracker build script)'}
+
+# spec key -> (class, spec label, role, guide path)
+GUIDES = {
+    'warrior-arms':        ('warrior', 'Arms', 'dps', 'warrior/arms/bis-gear'),
+    'warrior-fury':        ('warrior', 'Fury', 'dps', 'warrior/fury/bis-gear'),
+    'warrior-protection':  ('warrior', 'Protection', 'tank', 'warrior/protection/bis-gear'),
+    'paladin-holy':        ('paladin', 'Holy', 'healer', 'paladin/holy/bis-gear'),
+    'paladin-protection':  ('paladin', 'Protection', 'tank', 'paladin/protection/bis-gear'),
+    'paladin-retribution': ('paladin', 'Retribution', 'dps', 'paladin/retribution/bis-gear'),
+    'hunter-beast-mastery':('hunter', 'Beast Mastery', 'dps', 'hunter/beast-mastery/bis-gear'),
+    'hunter-marksmanship': ('hunter', 'Marksmanship', 'dps', 'hunter/marksmanship/bis-gear'),
+    'hunter-survival':     ('hunter', 'Survival', 'dps', 'hunter/survival/bis-gear'),
+    'rogue-assassination': ('rogue', 'Assassination', 'dps', 'rogue/assassination/bis-gear'),
+    'rogue-combat':        ('rogue', 'Combat', 'dps', 'rogue/combat/bis-gear'),
+    'rogue-subtlety':      ('rogue', 'Subtlety', 'dps', 'rogue/subtlety/bis-gear'),
+    'priest-discipline':   ('priest', 'Discipline', 'healer', 'priest/discipline/bis-gear'),
+    'priest-holy':         ('priest', 'Holy', 'healer', 'priest/holy/bis-gear'),
+    'priest-shadow':       ('priest', 'Shadow', 'dps', 'priest/shadow/bis-gear'),
+    'shaman-elemental':    ('shaman', 'Elemental', 'dps', 'shaman/elemental/bis-gear'),
+    'shaman-enhancement':  ('shaman', 'Enhancement', 'dps', 'shaman/enhancement/bis-gear'),
+    'shaman-restoration':  ('shaman', 'Restoration', 'healer', 'shaman/restoration/bis-gear'),
+    'mage-arcane':         ('mage', 'Arcane', 'dps', 'mage/arcane/bis-gear'),
+    'mage-fire':           ('mage', 'Fire', 'dps', 'mage/fire/bis-gear'),
+    'mage-frost':          ('mage', 'Frost', 'dps', 'mage/frost/bis-gear'),
+    'warlock-affliction':  ('warlock', 'Affliction', 'dps', 'warlock/affliction/bis-gear'),
+    'warlock-demonology':  ('warlock', 'Demonology', 'dps', 'warlock/demonology/bis-gear'),
+    'warlock-destruction': ('warlock', 'Destruction', 'dps', 'warlock/destruction/bis-gear'),
+    'druid-balance':       ('druid', 'Balance', 'dps', 'druid/balance/bis-gear'),
+    'druid-feral-dps':     ('druid', 'Feral (cat)', 'dps', 'druid/feral/bis-gear-dps'),
+    'druid-feral-tank':    ('druid', 'Feral (bear)', 'tank', 'druid/feral/bis-gear-tank'),
+    'druid-restoration':   ('druid', 'Restoration', 'healer', 'druid/restoration/bis-gear'),
+}
+
+ARMOR_SECTIONS = {
+    'head': 'head', 'neck': 'neck', 'shoulder': 'shoulder', 'back': 'back', 'cloak': 'back', 'chest': 'chest',
+    'wrist': 'wrist', 'bracer': 'wrist', 'hand': 'hands', 'glove': 'hands', 'waist': 'waist', 'belt': 'waist',
+    'leg': 'legs', 'feet': 'feet', 'boot': 'feet', 'ring': 'ring', 'finger': 'ring', 'trinket': 'trinket',
+}
+TOOLTIP_SLOT = {
+    'Head': 'head', 'Neck': 'neck', 'Shoulder': 'shoulder', 'Back': 'back', 'Chest': 'chest', 'Robe': 'chest',
+    'Wrist': 'wrist', 'Hands': 'hands', 'Waist': 'waist', 'Legs': 'legs', 'Feet': 'feet', 'Finger': 'ring',
+    'Trinket': 'trinket', 'Two-Hand': 'twohand', 'Main Hand': 'mainhand', 'One-Hand': 'onehand',
+    'Off Hand': 'offhand', 'Held In Off-hand': 'offhand', 'Shield': 'offhand',
+    'Ranged': 'ranged', 'Thrown': 'ranged', 'Relic': 'ranged',
+}
+PROFESSION_SKILL = {164: 'Blacksmithing', 165: 'Leatherworking', 171: 'Alchemy', 197: 'Tailoring', 202: 'Engineering', 333: 'Enchanting'}
+PROFESSIONS = ['Blacksmithing', 'Leatherworking', 'Tailoring', 'Engineering', 'Enchanting', 'Alchemy']
+PVP_FACTIONS = {729, 730, 889, 890, 509, 510}
+REALS_NPC, REALS_CURRENCY, REALS_ITEM = 227853, 3469, 226404
+# Hand-picked enchants in data.js (Shadow Priest) also need names and icons.
+EXTRA_ITEMS, EXTRA_SPELLS = {18330, 18173, 252487}, {1249057, 20014, 1220624, 1219580}
+# Zones named only in words in some guides.
+ZONE_NAMES = [('lower bosses', 1583), ('blackrock spire', 1583), ('upper blackrock', 1583), ('blackrock depths', 1584),
+              ('dark coffer', 1584), ('secret safe', 1584), ('scholomance', 2057), ('stratholme', 2017),
+              ("sothos and jarien", 2017), ('dire maul', 2557), ('tribute', 2557), ('maraudon', 2100)]
+PVP_WORDS = re.compile(r'warsong|alterac valley|arathi basin|silverwing|defilers|league of arathor|frostwolf|stormpike|outriders|darkspear islands|honor\b')
+NPC_ZONE = {247207: 16554}  # Blackmaw Behemoth: Blackmaw Hold (Wowhead has no map for it)
+HORDE_FACTIONS = {510, 729, 889, 76, 81, 68, 530, 911}
+ALLIANCE_FACTIONS = {509, 730, 890, 72, 47, 69, 54}
+HORDE_WORDS = re.compile(r'orgrimmar|thunder bluff|undercity|darkspear|frostwolf|defiler|outrider|high warlord|^raider |\bhorde\b')
+ALLIANCE_WORDS = re.compile(r'ironforge|stormwind|darnassus|gnomeregan|stormpike|silverwing|highlander|arathor|theramore|^sentinel\'s|grand marshal|\balliance\b')
+RANK_VALUE = {'BiS': 5, 'Great': 4, 'Good': 3, 'Option': 2, 'Situational': 1}
+
+
+def fetch(url, path, binary=False):
+    if os.path.exists(path):
+        return open(path, 'rb' if binary else 'r').read()
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=30) as r:
+                data = r.read()
+            break
+        except Exception as e:
+            if getattr(e, 'code', None) == 404:
+                data = b'null'
+                break
+            time.sleep(1.5 * (attempt + 1))
+    else:
+        raise RuntimeError('failed: ' + url)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, 'wb').write(data)
+    return data if binary else data.decode('utf-8')
+
+
+def guide_markup(key):
+    html = fetch(WH + GUIDES[key][3], os.path.join(CACHE, 'guides', key + '.html'))
+    best = None
+    for m in re.finditer(r'WH\.markup\.printHtml\(', html):
+        try:
+            val, _ = json.JSONDecoder().raw_decode(html[m.end():])
+        except ValueError:
+            continue
+        if '[table' in val and (best is None or len(val) > len(best)):
+            best = val
+    if best is None:
+        raise RuntimeError('no guide markup for ' + key)
+    updated = re.search(r'"dateModified"\s*:\s*"([^"]+)"', html) or re.search(r'Updated\s*(?:on)?\s*([0-9/]{8,10})', html)
+    return best, (updated.group(1)[:10] if updated else '')
+
+
+def strip(s):
+    s = re.sub(r'\[/?(?:b|i|u|small|center|color[^\]]*|span[^\]]*|url[^\]]*|icon[^\]]*|br|pad)\]', ' ', s)
+    s = re.sub(r'\[[^\]]*\]', ' ', s)
+    return re.sub(r'\s+', ' ', s).strip()
+
+
+def ids(tag, s):
+    return [int(x) for x in re.findall(r'(?<![a-z_])' + tag + r'=(\d+)', s)]
+
+
+def norm_rank(raw):
+    t = strip(raw).lower()
+    t = t.replace('bis', 'bis ').strip()
+    if re.search(r'\bnear bis\b', t): return 'Great'
+    if re.search(r'\bbis\b|best in slot', t): return 'BiS'
+    if 'great' in t: return 'Great'
+    if 'good' in t: return 'Good'
+    if 'situational' in t: return 'Situational'
+    if re.search(r'option|okay|decent|replace', t): return 'Option'
+    return None
+
+
+def rank_note(raw):
+    t = strip(raw)
+    t = re.sub(r'^(near\s+bis|alternative\s+bis|bis|great|good|optional|options|option|okay|decent|situational)\b[\s:-]*', '', t, flags=re.I)
+    t = re.sub(r'\b(bis|great|good|optional|option)\b', '', t, flags=re.I).strip(' -()')
+    return t[:40]
+
+
+def faction_of(text):
+    t = text.lower()
+    a = 'alliance' in t or '27798.png' in t or 'side_alliance' in t
+    h = 'horde' in t or 'horde.png' in t or 'side_horde' in t
+    if a and not h: return 'A'
+    if h and not a: return 'H'
+    return None
+
+
+def split_items(cell):
+    """Return [(item_id, faction|None)] for an Item cell; handles 'A item / H item' cells."""
+    found = []
+    for m in re.finditer(r'\[item=(\d+)', cell):
+        before = cell[max(0, m.start() - 120):m.start()]
+        after = cell[m.end():m.end() + 60]
+        fac = None
+        # the faction marker sits right before the item (icon/img) or right after it
+        pre = re.split(r'\[item=\d+[^\]]*\]', before)[-1]
+        post = re.split(r'\[item=|\n', after)[0]
+        # "[item=1] (Alliance) or [item=2] (Horde)": a "(Faction)" right after an item belongs to that item
+        tag = re.match(r'\s*\((alliance|horde)\)', post, re.I)
+        pre = re.sub(r'^\s*\((?:alliance|horde)\)', '', pre, flags=re.I)
+        fac = ({'alliance': 'A', 'horde': 'H'}[tag.group(1).lower()] if tag else None) or faction_of(pre) or faction_of(post)
+        found.append((int(m.group(1)), fac))
+    if not found:
+        return []
+    # an item cell that only names one faction for all items keeps it; otherwise the first item wins
+    seen, out = set(), []
+    for i, f in found:
+        if i not in seen:
+            seen.add(i); out.append((i, f))
+    return out
+
+
+def parse_source(cell):
+    raw = cell
+    text = strip(cell).lower()
+    zones = ids('zone', cell)
+    npcs = ids('npc', cell)
+    quests = ids('quest', cell)
+    src = {'k': 'other'}
+    cost = None
+    m = re.search(r'currency=%d,(\d+)' % REALS_CURRENCY, cell) or re.search(r'items=%d,(\d+)' % REALS_ITEM, cell) \
+        or re.search(r'(\d+)x?\s*\[currency=%d' % REALS_CURRENCY, cell)
+    if m: cost = int(m.group(1))
+    factions = ids('faction', cell)
+    if re.search(r't(?:ier)?\s*0\.5', text) or 'guide=35390' in cell:
+        src = {'k': 't05'}
+    elif REALS_NPC in npcs or cost is not None or 'reals' in text:
+        src = {'k': 'reals'}
+        if cost: src['cost'] = cost
+    elif 'darkmoon' in text:
+        src = {'k': 'dmf'}
+    elif 'pvp' in text or any(f in PVP_FACTIONS for f in factions) or re.search(r'\brank \d+\b', text) or PVP_WORDS.search(text) or 'currency=1792' in cell:
+        src = {'k': 'pvp'}
+    elif ids('spell', cell) or ids('skill', cell) or any(p.lower() in text for p in PROFESSIONS) or 'crafted' in text or 'enchanters' in text:
+        prof = next((PROFESSION_SKILL[s] for s in ids('skill', cell) if s in PROFESSION_SKILL), None) \
+            or next((p for p in PROFESSIONS if p.lower() in text), None) or ('Enchanting' if 'enchanters' in text else None)
+        src = {'k': 'craft'}
+        if prof: src['prof'] = prof
+    elif re.search(r'world\s*(drop|boe)|\bboe\b|bind on equip|random world|black market|^drop$', text):
+        src = {'k': 'boe'}
+    elif factions and not npcs[:1]:
+        src = {'k': 'rep', 'faction': factions[0]}
+    elif npcs and (re.search(r'\bvendor\b|sold by|\[money', cell, flags=re.I) or factions):
+        src = {'k': 'vendor', 'npc': npcs[0]}
+        if factions: src['faction'] = factions[0]
+    elif npcs:
+        src = {'k': 'boss', 'npc': npcs[0]}
+        if len(npcs) > 1: src['alt'] = npcs[1:3]
+    elif quests:
+        src = {'k': 'quest', 'quest': quests[0]}
+        if len(quests) > 1: src['alt'] = quests[1:3]
+    elif 'tribute' in text:
+        src = {'k': 'boss', 'npc': 11501, 'note': 'Tribute run'}
+    elif re.search(r'zone drop|trash', text) and (zones or zone_by_name(text)):
+        src = {'k': 'trash'}
+    elif re.search(r'boss', text) and (zones or zone_by_name(text)):
+        src = {'k': 'zone', 'note': strip(re.sub(r'\[zone=\d+\]', '', cell))[:40]}
+    elif ids('object', cell):
+        src = {'k': 'object', 'object': ids('object', cell)[0]}
+    elif re.search(r'coffer|safe|heirloom|chest|cache', text) and (zones or zone_by_name(text)):
+        src = {'k': 'object', 'note': strip(re.sub(r'\(.*?\)', '', strip(cell)))[:40]}
+    elif re.search(r'vendor', text):
+        src = {'k': 'vendor'}
+    elif zones and not strip(re.sub(r'\[zone=\d+\]', '', cell)):
+        src = {'k': 'trash'}
+    elif 'quest' in text:
+        src = {'k': 'quest'}
+    elif ids('item', cell):
+        src = {'k': 'container', 'item': ids('item', cell)[0]}
+    else:
+        note = strip(cell)
+        if note and note != '-': src['note'] = note[:60]
+    if zones: src['zone'] = zones[0]
+    elif src['k'] in ('trash', 'zone', 'object', 'boss') and zone_by_name(text): src['zone'] = zone_by_name(text)
+    fac = faction_of(raw)
+    if fac and src['k'] in ('quest', 'vendor', 'rep', 'boss'): src['fac'] = fac
+    return src
+
+
+def zone_by_name(text):
+    return next((z for name, z in ZONE_NAMES if name in text), None)
+
+
+def item_faction(name, tooltip):
+    fids = {int(x) for x in re.findall(r'faction=(\d+)', tooltip or '')}
+    if fids & HORDE_FACTIONS and not fids & ALLIANCE_FACTIONS: return 'H'
+    if fids & ALLIANCE_FACTIONS and not fids & HORDE_FACTIONS: return 'A'
+    races =re.search(r'Races:([^<]+)', tooltip or '')
+    if races:
+        r = races.group(1).lower()
+        if re.search(r'orc|undead|tauren|troll', r) and not re.search(r'human|dwarf|night elf|gnome', r): return 'H'
+        if re.search(r'human|dwarf|night elf|gnome', r) and not re.search(r'orc|undead|tauren|troll', r): return 'A'
+    n = (name or '').lower()
+    if HORDE_WORDS.search(n) and not ALLIANCE_WORDS.search(n): return 'H'
+    if ALLIANCE_WORDS.search(n) and not HORDE_WORDS.search(n): return 'A'
+    return None
+
+
+def tables(md):
+    """Yield (section, enchant_ids, rows) for every ranked table under an h3."""
+    parts = re.split(r'(\[h[23][^\]]*\].*?\[/h[23]\])', md, flags=re.S)
+    section = None
+    for part in parts:
+        h = re.match(r'\[h([23])(?:[^\]]*?toc="([^"]*)")?[^\]]*\](.*?)\[/h[23]\]', part, flags=re.S)
+        if h:
+            section = None if h.group(1) == '2' else (h.group(2) or strip(h.group(3)))
+            continue
+        if not section:
+            continue
+        ench = []
+        for q in re.findall(r'\[quote[^\]]*\](.*?)\[/quote\]', part, flags=re.S):
+            if 'enchant' in q.lower():
+                ench += [('item', i) for i in ids('item', q)] + [('spell', i) for i in ids('spell', q)]
+        for tb in re.findall(r'\[table[^\]]*\](.*?)\[/table\]', part, flags=re.S):
+            rows = [re.findall(r'\[td[^\]]*\](.*?)\[/td\]', r, flags=re.S) for r in re.findall(r'\[tr\](.*?)\[/tr\]', tb, flags=re.S)]
+            if not rows: continue
+            head = [strip(c).lower() for c in rows[0]]
+            if 'rank' not in head or 'item' not in head:
+                continue
+            yield section, ench, head, rows[1:]
+            ench = []
+
+
+def section_slot(section):
+    s = section.lower()
+    if 'off' in s or 'shield' in s: return 'offhand'
+    if re.search(r'\b(1h|2h|weapons?|main ?hand|dagger|wand|ranged|idols?|librams?|relics?|totems?)\b', s):
+        if '2h' in s or 'two' in s: return 'twohand'
+        if re.search(r'wand|ranged|idol|libram|relic|totem', s): return 'ranged'
+        return 'mainhand'
+    for k, v in ARMOR_SECTIONS.items():
+        if k in s: return v
+    if '2h' in s or 'two' in s: return 'twohand'
+    if 'wand' in s or 'ranged' in s or 'idol' in s or 'libram' in s or 'relic' in s or 'totem' in s: return 'ranged'
+    if '1h' in s or 'weapon' in s or 'main' in s: return 'mainhand'
+    return None
+
+
+def tooltip_slot(tt):
+    m = re.search(r'<table width="100%"><tr><td>([^<]+)</td>(?:<th>(?:<!--[^>]*-->)?(?:<span[^>]*>)?([^<]*))?', tt or '')
+    if not m: return None, ''
+    return TOOLTIP_SLOT.get(m.group(1).strip()), (m.group(2) or '').strip()
+
+
+def tooltip(kind, id_):
+    path = os.path.join(CACHE, 'tt', kind, '%d.json' % id_)
+    data = fetch('https://nether.wowhead.com/forever/tooltip/%s/%d' % (kind, id_), path)
+    try:
+        return json.loads(data) or {}
+    except ValueError:
+        return {}
+
+
+def fetch_all(kind, id_set):
+    with cf.ThreadPoolExecutor(6) as ex:
+        return dict(zip(sorted(id_set), ex.map(lambda i: tooltip(kind, i), sorted(id_set))))
+
+
+def main():
+    specs, item_ids, npc_ids, zone_ids, quest_ids, ench_ids = {}, set(), set(), set(), set(), {'item': set(), 'spell': set()}
+    raw = {}
+    # Items a guide shows as a Horde/Alliance pair ("[horde] item A / [alliance] item B") are faction-only in every guide.
+    # (Tooltip text such as "Requires Stormpike Guard" is not enough: many Alterac Valley rewards are sold to both sides.)
+    pair_fac = {}
+    for key in GUIDES:
+        md, updated = guide_markup(key)
+        rows_out, enchants = [], {}
+        for section, ench, head, rows in tables(md):
+            sslot = section_slot(section)
+            if ench and sslot:
+                enchants.setdefault(sslot, ench)
+            ri, ii, si = head.index('rank'), head.index('item'), (head.index('source') if 'source' in head else None)
+            for r in rows:
+                if len(r) <= max(ri, ii): continue
+                rank = norm_rank(r[ri])
+                if not rank: continue
+                src = parse_source(r[si]) if si is not None and si < len(r) else {'k': 'other'}
+                rfac = faction_of(r[ri])
+                cell = split_items(r[ii])
+                if {'H', 'A'} <= {f for _, f in cell}:
+                    for iid, ifac in cell:
+                        if ifac: pair_fac[iid] = ifac if pair_fac.get(iid, ifac) == ifac else ''  # '' = guides disagree
+                for iid, ifac in cell:
+                    rows_out.append({'id': iid, 'sec': section, 'sslot': sslot, 'r': rank, 'note': rank_note(r[ri]),
+                                     'src': src, 'fac': ifac or rfac or src.get('fac')})
+                    item_ids.add(iid)
+                if src.get('npc'): npc_ids.add(src['npc'])
+                if src.get('zone'): zone_ids.add(src['zone'])
+                for a in src.get('alt', []) if src['k'] == 'boss' else []: npc_ids.add(a)
+                if src.get('zone'): zone_ids.add(src['zone'])
+                if src.get('quest'): quest_ids.add(src['quest'])
+                if src.get('item'): item_ids.add(src['item'])
+        for slot, lst in enchants.items():
+            for kind, i in lst: ench_ids[kind].add(i)
+        raw[key] = (rows_out, enchants, updated)
+        print(f'{key:22} rows={len(rows_out):3}', file=sys.stderr)
+
+    print(f'items={len(item_ids)} npcs={len(npc_ids)} quests={len(quest_ids)}', file=sys.stderr)
+    items = fetch_all('item', item_ids | ench_ids['item'] | EXTRA_ITEMS)
+    npcs = fetch_all('npc', npc_ids)
+    for n in npcs.values():
+        z = (n.get('map') or {}).get('zone')
+        if z: zone_ids.add(z)
+    quests = fetch_all('quest', quest_ids)
+    zones = fetch_all('zone', zone_ids)
+    spells = fetch_all('spell', ench_ids['spell'] | EXTRA_SPELLS)
+    real = tooltip('currency', REALS_CURRENCY)
+
+    meta = {'item': {}, 'npc': {}, 'zone': {}, 'quest': {}, 'spell': {},
+            'currency': {REALS_CURRENCY: {'n': real.get('name', 'Tarnished Undermine Real'), 'i': re.sub(r'[^a-z0-9_-]', '', (real.get('icon') or 'inv_misc_coin_16').lower())}}}
+    for i, d in items.items():
+        if not d: continue
+        slot, sub = tooltip_slot(d.get('tooltip'))
+        tt = d.get('tooltip') or ''
+        meta['item'][i] = {'n': d.get('name', ''), 'q': d.get('quality', 1), 'i': re.sub(r'[^a-z0-9_-]', '', (d.get('icon') or 'inv_misc_questionmark').lower()),
+                           's': slot or '', 't': sub, 'boe': 1 if 'Binds when equipped' in tt else 0}
+        f = item_faction(d.get('name'), tt)
+        if f: meta['item'][i]['f'] = f
+    for i, d in npcs.items():
+        if d: meta['npc'][i] = {'n': d.get('name', ''), 'z': (d.get('map') or {}).get('zone') or NPC_ZONE.get(i, 0)}
+    for i, d in zones.items():
+        if not d: continue
+        tt = d.get('tooltip') or ''
+        ty = re.search(r'Type: ([^<]+)', tt)
+        lv = re.search(r'Level (\d+)(?:-(\d+))?', tt)
+        meta['zone'][i] = {'n': d.get('name', ''), 't': (ty.group(1).strip() if ty else ''), 'lv': int((lv.group(2) or lv.group(1))) if lv else 0}
+    for i, d in quests.items():
+        if d: meta['quest'][i] = {'n': d.get('name', '')}
+    for i, d in spells.items():
+        if d: meta['spell'][i] = {'n': d.get('name', ''), 'i': re.sub(r'[^a-z0-9_-]', '', (d.get('icon') or '').lower())}
+
+    out = {}
+    problems = []
+    for key, (rows, enchants, updated) in raw.items():
+        cls, label, role, path = GUIDES[key]
+        best = {}
+        for row in rows:
+            m = meta['item'].get(row['id'])
+            if not m:
+                problems.append(f'{key}: item {row["id"]} not found on Wowhead Forever'); continue
+            slot = m['s']
+            if slot == 'onehand':
+                slot = 'offhand' if row['sslot'] == 'offhand' else 'mainhand'
+            if slot in (None, ''):
+                slot = row['sslot']
+            if not slot:
+                problems.append(f'{key}: no slot for {row["id"]} ({row["sec"]})'); continue
+            src = dict(row['src'])
+            if src['k'] in ('boss', 'vendor', 'zone') and not src.get('zone') and src.get('npc'):
+                z = meta['npc'].get(src['npc'], {}).get('z')
+                if z: src['zone'] = z
+            if src['k'] == 'other' and m['boe']:
+                src = {'k': 'boe'}
+            k = (row['id'], slot)
+            entry = {'id': row['id'], 'slot': slot, 'r': row['r'], 'src': src}
+            if row['note']: entry['note'] = row['note']
+            fac = row['fac'] or pair_fac.get(row['id']) or m.get('f')
+            if fac: entry['fac'] = fac
+            if k not in best or RANK_VALUE[row['r']] > RANK_VALUE[best[k]['r']]:
+                best[k] = entry
+        out[key] = {'cls': cls, 'spec': label, 'role': role, 'guide': WH + path, 'updated': updated,
+                    'items': list(best.values()),
+                    'enchants': {s: [[k, i] for k, i in lst] for s, lst in enchants.items()}}
+
+    with open(os.path.join(ROOT, 'gear.js'), 'w') as f:
+        f.write('/* Generated by tools/build-gear.py from the Wowhead WoW: Forever BiS guides. Do not edit by hand. */\n')
+        f.write('const SPECS = ' + json.dumps(out, separators=(',', ':'), ensure_ascii=False) + ';\n')
+    with open(os.path.join(ROOT, 'meta.js'), 'w') as f:
+        f.write('/* Generated by tools/build-gear.py: names, icons, slots and zones from Wowhead. */\n')
+        f.write('const META = ' + json.dumps(meta, separators=(',', ':'), ensure_ascii=False) + ';\n')
+    for p in problems: print('!', p, file=sys.stderr)
+    print(f'wrote gear.js ({os.path.getsize(os.path.join(ROOT, "gear.js")) // 1024} KB) and meta.js ({os.path.getsize(os.path.join(ROOT, "meta.js")) // 1024} KB)', file=sys.stderr)
+
+
+if __name__ == '__main__':
+    main()

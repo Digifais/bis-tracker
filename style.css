@@ -1,4 +1,4 @@
-/* ============ Shadow Priest BiS Tracker — Classic UI theme ============ */
+/* ============ Guild BiS Tracker — Classic UI theme ============ */
 :root {
   --gold: #ffd100;
   --gold-2: #e8b923;
@@ -529,3 +529,55 @@ footer.foot a { color: #b8a77e; }
   background: #fff; color: #4285f4; font: 700 15px/1 Arial, sans-serif; text-shadow: none;
   box-shadow: 0 0 0 1px #000;
 }
+
+/* ---------- characters ---------- */
+.namerow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.namerow .charname { flex: 1 1 220px; width: auto; }
+.charpick { max-width: 260px; font: 500 14px 'Alegreya SC', serif; }
+.star {
+  cursor: pointer; width: 26px; height: 26px; padding: 0; line-height: 1;
+  font-size: 17px; color: #6d6450; background: rgba(0,0,0,.35);
+  border: 1px solid rgba(107, 85, 50, .5); border-radius: 50%;
+}
+.star:hover { color: #ffe680; border-color: var(--gold-dim); }
+.star.on { color: var(--gold); border-color: var(--gold-dim); text-shadow: 0 0 6px rgba(255, 209, 0, .7); }
+.pright { display: flex; align-items: center; gap: 6px; }
+.muted { color: var(--muted); }
+.sub-h { font: 700 16px 'Alegreya SC', serif; color: var(--gold-2); margin: 16px 0 8px; }
+.chars { display: flex; flex-direction: column; gap: 6px; }
+.charrow {
+  display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 10px; align-items: center;
+  padding: 6px 8px; border: 1px solid rgba(107, 85, 50, .35); border-radius: 6px;
+}
+.charrow.on { border-color: var(--gold-dim); background: rgba(255, 209, 0, .05); }
+.charrow img { width: 36px; height: 36px; border-radius: 5px; box-shadow: 0 0 0 1px #000; }
+.charrow .muted { font-size: 13px; }
+.mact { display: inline-flex; gap: 6px; align-items: center; margin-left: auto; flex-wrap: wrap; }
+.welcome { max-width: 640px; margin: 30px auto; padding: 0 22px 22px; }
+.welcome p { color: #cfc5ad; }
+.invite-note { color: var(--gold); }
+
+/* ---------- guild ---------- */
+.view > section.frame { padding: 0 18px 18px; }
+.view > section.frame > p { color: #cfc5ad; }
+.view > .frame + .frame { margin-top: 26px; }
+.row.invite input { flex: 1; min-width: 220px; font: 13px ui-monospace, Menlo, monospace; }
+.gfilters select { max-width: 260px; }
+.prow.gneed { grid-template-columns: 32px minmax(0, 1fr) auto; }
+.whos { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.who-chip {
+  font: 700 12.5px 'Alegreya SC', serif; padding: 0 7px; border-radius: 10px;
+  background: rgba(0,0,0,.45); border: 1px solid rgba(107, 85, 50, .5);
+}
+.who-chip.wish { border-color: rgba(255, 209, 0, .55); }
+.who-chip.mine { box-shadow: 0 0 0 1px rgba(255, 255, 255, .35); }
+.roster { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 12px; }
+.member { padding: 8px 10px; border: 1px solid rgba(107, 85, 50, .35); border-radius: 6px; }
+.member.pending { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.mhead { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
+.mchar { display: grid; grid-template-columns: 18px auto minmax(0, 1fr) 70px; gap: 6px; align-items: center; font-size: 14px; padding: 2px 0; }
+.mchar img { width: 18px; height: 18px; border-radius: 3px; }
+.mchar .muted { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mchar.muted { display: block; }
+.xp.mini { height: 12px; }
+.xp.mini .txt { font-size: 10px; }
