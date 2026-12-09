@@ -1,6 +1,8 @@
 /* Guild BiS Tracker (WoW: Forever) — app logic. No build step, no dependencies. */
 'use strict';
 (() => {
+  // This page's version (app.js?v=N), to spot when a newer one is on the site.
+  const APP_V = (() => { const m = document.currentScript && /[?&]v=(\d+)/.exec(document.currentScript.src); return m ? Number(m[1]) : 0; })();
   const LS = 'gbis.v2';
   const LS_V1 = 'spbis.state.v1';        // single Shadow Priest tracker (before characters)
   const LS_OLD_SYNC = 'spbis.sync.v1';   // old GitHub-token sync, removed
@@ -40,6 +42,9 @@
     return DEFAULT_RAID_CHECKLIST.concat(CLASS_CHECKLIST[cls] || []).map((t, i) => ({ id: 'd' + i, t, done: false }));
   }
 
+  // Copies saved by a version of the app from before dual spec (they have no off-spec field at all).
+  // Their missing off spec means "didn't know about it", not "removed", so it's taken from a newer copy.
+  const preDual = new WeakSet();
   function migrateChar(s, id) {
     s = obj(s);
     const legacy = !s.cls && ('charName' in s || 'have' in s); // the single Shadow Priest tracker
@@ -73,7 +78,21 @@
     for (const rule of RULES) c.rules[rule.key] = rule.key in r ? !!r[rule.key] : rule.def;
     // the old tracker called the staff slot "weapon" and the wand slot "wand"
     for (const x of c.custom) { if (x.slot === 'weapon') x.slot = 'twohand'; if (x.slot === 'wand') x.slot = 'ranged'; }
+    if (!legacy) {
+      if (!('spec2' in s)) preDual.add(c);
+      // keep anything a newer version of the app added, so a tab still on this version doesn't wipe it when it saves
+      for (const k of Object.keys(s)) if (!(k in c)) c[k] = s[k];
+    }
     return c;
+  }
+  // A copy from before dual spec lost the off spec that a newer copy has: put it back. True if it changed.
+  function keepOffSpec(to, from) {
+    if (!to || !from || !preDual.has(to) || preDual.has(from) || to.spec2 || !from.spec2) return false;
+    if (from.cls !== to.cls || from.spec2 === to.spec || !SPECS[`${to.cls}-${from.spec2}`]) return false;
+    to.spec2 = from.spec2;
+    to.weapon2 = from.weapon2;
+    preDual.delete(to);
+    return true;
   }
   function newChar({ name, race, cls, spec, weapon, spec2 = null }) {
     const id = 'c' + Date.now().toString(36) + uidShort();
@@ -144,7 +163,10 @@
   const jm = location.hash.match(/^#join=([A-Za-z0-9]+)\.([A-Za-z0-9]+)$/);
   if (jm) { UI.join = { gid: jm[1], code: jm[2], name: null }; UI.tab = 'guild'; }
 
-  function persist() { try { localStorage.setItem(LS, JSON.stringify(L)); } catch { /* storage full or blocked */ } }
+  // A copy from before dual spec is saved without the off-spec fields, so it keeps reading as "off spec unknown"
+  // (and an off spec from another computer can still be put back) until someone picks one here.
+  const saveable = c => (preDual.has(c) ? { ...c, spec2: undefined, weapon2: undefined } : c);
+  function persist() { try { localStorage.setItem(LS, JSON.stringify(L, (k, v) => (v && typeof v === 'object' ? saveable(v) : v))); } catch { /* storage full or blocked */ } }
   function commit({ silent = false, id = L.active } = {}) {
     const c = L.chars[id];
     if (c) c.updatedAt = Date.now();
@@ -1275,6 +1297,7 @@
       }
       case 'spec2': {
         const R = rawC(), v = t.value;
+        preDual.delete(R);
         if (!v) { R.spec2 = null; R.weapon2 = null; VIEW[R.id] = 'main'; saveView(); UI.slot = 'head'; commit(); toast('Off spec removed'); break; }
         if (!SPECS[`${R.cls}-${v}`] || v === R.spec) break;
         R.spec2 = v; R.weapon2 = defaultWeapon(R.cls, v);
@@ -1510,10 +1533,23 @@
       const local = L.chars[d.id];
       if (!local || rAt > local.updatedAt) {
         const c = parseRemote(r, d.id);
-        if (c) { L.chars[d.id] = c; changed.add(d.id); }
-      } else if (rAt < local.updatedAt) {
-        // newer here: changes made on this computer that never reached the cloud (made offline, say), so upload them
-        dirty.add(d.id);
+        if (c) {
+          // saved by a tab still on the version before dual spec: keep the off spec and save it again
+          if (keepOffSpec(c, local)) { c.updatedAt = Math.max(Date.now(), rAt + 1); dirty.add(d.id); }
+          L.chars[d.id] = c; changed.add(d.id);
+        }
+      } else {
+        const remote = parseRemote(r, d.id);
+        // the copy here is from before dual spec: take the off spec from the cloud
+        keepOffSpec(local, remote);
+        if (rAt < local.updatedAt) {
+          // newer here: changes made on this computer that never reached the cloud (made offline, say), so upload them
+          dirty.add(d.id);
+        } else if (remote && preDual.has(remote) && local.spec2 && !preDual.has(local)) {
+          // an old tab in this browser saved it without the off spec: save it again with it. Same timestamp on purpose:
+          // a newer one would reach that tab through this browser's storage first, and it would upload its copy again.
+          dirty.add(d.id);
+        }
       }
     }
     for (const id of Object.keys(L.chars)) {
@@ -1578,7 +1614,7 @@
         }
         await fb.fsM.setDoc(charRef(id), {
           v: 2, name: c.name, race: c.race, faction: FACTIONS[factionOf(c)], cls: c.cls, spec: c.spec, level: 60,
-          updatedAt: c.updatedAt, data: JSON.stringify(c), savedAt: fb.fsM.serverTimestamp(),
+          updatedAt: c.updatedAt, data: JSON.stringify(saveable(c)), savedAt: fb.fsM.serverTimestamp(),
         });
         syncedIds()[id] = true;
         // the guild copy is secondary: if the guild refuses it (just removed, say), your own save still counts
@@ -1847,8 +1883,41 @@
   });
 
   window.addEventListener('storage', e => {
-    if (e.key === LS && e.newValue) { try { L = migrateStore(JSON.parse(e.newValue)); syncCur(); render(); } catch { /* ignore */ } }
+    if (e.key !== LS || !e.newValue) return;
+    try {
+      const prev = L;
+      L = migrateStore(JSON.parse(e.newValue));
+      // another tab here still runs the version before dual spec: keep the off spec it doesn't know about
+      // (if that tab saved a change, the cloud merge saves it again with the off spec)
+      for (const [id, c] of Object.entries(L.chars)) keepOffSpec(c, prev.chars[id]);
+      syncCur(); render();
+    } catch { /* ignore */ }
   });
+
+  // A new version on the site: reload this tab when you're not looking at it (or the moment you come back),
+  // so a tab left open never keeps saving with old code. Never while changes are still waiting to be saved.
+  let newVersion = false, lastCheck = 0;
+  async function checkVersion(mayReload) {
+    if (APP_V && !newVersion && Date.now() - lastCheck > 5 * 60e3) {
+      lastCheck = Date.now();
+      try {
+        const html = await (await fetch(`${location.pathname}?version=${Date.now()}`, { cache: 'no-store' })).text();
+        const m = /app\.js\?v=(\d+)/.exec(html);
+        if (m && Number(m[1]) > APP_V) newVersion = true;
+      } catch { return; }
+    }
+    if (!newVersion) return;
+    if (mayReload && !pendingWork() && !net.down) { location.reload(); return; }
+    if (!document.getElementById('updatebar')) {
+      const bar = document.createElement('div');
+      bar.id = 'updatebar'; bar.className = 'updatebar'; bar.setAttribute('role', 'status');
+      bar.innerHTML = '<span>A new version of the BiS Tracker is out.</span><button class="btn sm" type="button">Reload</button>';
+      bar.querySelector('button').onclick = () => location.reload();
+      document.body.appendChild(bar);
+    }
+  }
+  document.addEventListener('visibilitychange', () => { checkVersion(true); });
+  setInterval(() => checkVersion(document.hidden), 15 * 60e3);
 
   try { localStorage.removeItem(LS_OLD_SYNC); } catch { /* ignore */ }
   persist();

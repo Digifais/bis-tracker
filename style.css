@@ -630,3 +630,6 @@ footer.foot .fan { display: inline-block; margin-top: 4px; font-size: 12px; colo
 .who-chip.os { opacity: .8; }
 .mchar.off { grid-template-columns: 18px minmax(0, 1fr) 70px; padding-left: 22px; opacity: .85; }
 .mchar.off img { width: 16px; height: 16px; }
+
+/* ---------- new version on the site ---------- */
+.updatebar { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 12px; padding: 8px 10px 8px 16px; border: 1px solid var(--gold-dim); border-radius: 8px; background: #1d140b; color: var(--ink); font-size: 14px; box-shadow: 0 6px 24px rgba(0,0,0,.6); max-width: calc(100% - 24px); }
