@@ -18,7 +18,7 @@ const RANKS = {
 // Gear sources each character can switch off under Settings.
 const RULES = [
   { key: 'craft', label: 'No crafting',             short: 'Crafted',        desc: 'Hide items made with a profession (Tailoring, Leatherworking, Blacksmithing, Engineering, Enchanting).', def: true },
-  { key: 'boe',   label: 'No auction house',        short: 'BoE world drop', desc: 'Hide Bind-on-Equip world drops that you would normally have to buy on the auction house.', def: true },
+  { key: 'boe',   label: 'No BoE world drops',      short: 'BoE world drop', desc: "Hide Bind-on-Equip items that drop at random from mobs anywhere in the world. You can't farm them on purpose: it takes a lucky drop or buying one from another player.", def: true },
   { key: 'pvp',   label: 'No PvP',                  short: 'PvP reward',     desc: 'Hide PvP rewards (honor and battleground reputation).', def: true },
   { key: 't05',   label: 'No Tier 0.5 quest chain', short: 'Tier 0.5 chain', desc: 'Hide the Tier 0.5 set pieces from the long quest chain. Summoned bosses like Lord Valthalak stay: anyone in your group with the chain done can summon them.', def: false },
   { key: 'reals', label: 'No Undermine Reals vendor', short: 'Reals vendor', desc: 'Hide items bought from Pix Xizzix with Tarnished Undermine Reals.', def: false },

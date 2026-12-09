@@ -12,7 +12,7 @@ You sign in with Google to use it. Your characters are saved to your account and
 - **Loot Plan**: every open upgrade grouped by dungeon and boss, with the best runs first. Also covers the Undermine Reals vendor, quests, vendors and reputation, Tier 0.5 and the Darkmoon Faire.
 - **Raid Prep**: countdown to raid night, a raid checklist for your class, enchants from the guide, and notes.
 - **Guild**: create a guild and send the invite link; the guild leader and officers approve each request. Members see a "who needs what" list per dungeon and boss (upgrades and wishlists of everyone) and a roster with everyone's progress.
-- **Settings & Sync**: your characters, rules (no crafting, no auction house, no PvP, no Tier 0.5 chain, no Undermine Reals vendor), live sync between computers, raid night, and a backup code.
+- **Settings & Sync**: your characters, rules (no crafting, no BoE world drops, no PvP, no Tier 0.5 chain, no Undermine Reals vendor), live sync between computers, raid night, and a backup code.
 
 Gear lists come from the [Wowhead class guides for WoW: Forever](https://www.wowhead.com/forever/guides/classes) (Phase 1).
 Quest and reputation items are filtered for your faction. Hidden items still show greyed out per slot.
