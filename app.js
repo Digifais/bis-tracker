@@ -152,8 +152,10 @@
   const syncCur = () => { if (!L.chars[L.active]) L.active = Object.keys(L.chars)[0] || null; C = asSpec(rawC(), offOn(rawC())); };
   syncCur();
 
+  const [HASH_TAB, HASH_SUB] = location.hash.slice(1).split('/');
   const UI = {
-    tab: ['character', 'plan', 'raid', 'guild', 'settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'character',
+    tab: ['character', 'plan', 'raid', 'guild', 'settings'].includes(HASH_TAB) ? HASH_TAB : 'character',
+    gtab: HASH_SUB === 'roster' ? 'roster' : 'needs', // Guild sub-tab: who needs what, or the roster
     slot: 'head',
     join: null,          // { gid, code, name } from an invite link
     gfilter: 'all',
@@ -469,6 +471,8 @@
       <div class="raid" id="raidTimer">${raidTimerHTML()}</div>
     </header>`;
   }
+
+  const tabHash = () => '#' + UI.tab + (UI.tab === 'guild' && UI.gtab === 'roster' ? '/roster' : '');
 
   function renderTabs(p) {
     const pendingN = G.approved && G.officer ? G.members.filter(m => m.status === 'pending').length : 0;
@@ -903,6 +907,7 @@
               <span class="xp mini" title="Off-spec BiS"><span class="fill" style="width:${Number(card.pct2) || 0}%"></span><span class="txt">${Number(card.pct2) || 0}%</span></span></div>` : ''}`).join('') : '<div class="mchar muted">No characters shared yet</div>'}
         </div>`;
       }).join('')}</div>
+      ${rosterFooter()}
     </section>`;
   }
 
@@ -953,21 +958,36 @@
         <p>Your request to join is waiting for the guild leader or an officer. You'll see the guild here as soon as they approve it.</p>
         <div class="row"><button class="btn dark" data-act="gleave">Cancel request</button></div></section>`;
     }
-    const pending = G.members.filter(m => m.status === 'pending');
-    const link = G.invite ? `${location.origin}${location.pathname}#join=${G.gid}.${G.invite}` : '';
+    const pending = G.officer ? G.members.filter(m => m.status === 'pending') : [];
+    const roster = UI.gtab === 'roster';
+    const sub = (k, label, extra = '') => `<button class="subtab ${UI.gtab === k ? 'active' : ''}" role="tab" aria-selected="${UI.gtab === k}" data-act="gsub" data-sub="${k}">${label}${extra}</button>`;
     return `
-      <section class="frame">
+      <section class="frame ghead">
         <div class="frame-title">${esc(G.guild ? G.guild.name : 'Guild')}<small>${esc(STATUS_LABEL[G.me.status] || '')} · in the guild as ${esc(G.me.name)}</small></div>
-        ${G.officer ? `<p>Invite link: send this to guild members. You approve each request.</p>
-          <div class="row invite"><input readonly id="inviteLink" value="${esc(link)}" aria-label="Invite link"><button class="btn" data-act="gcopy">Copy link</button><button class="btn dark sm" data-act="grotate" title="The old link stops working">New link</button></div>` : ''}
-        ${pending.length && G.officer ? `<h3 class="sub-h">Join requests</h3>${pending.map(m => `<div class="member pending"><b>${esc(m.name)}</b>
-            <span class="mact"><button class="btn sm" data-act="gapprove" data-uid="${esc(m.uid)}">Approve</button><button class="btn dark sm" data-act="gkick" data-uid="${esc(m.uid)}">Decline</button></span></div>`).join('')}` : ''}
-        <div class="row" style="margin-top:12px">${G.me.status === 'owner'
-          ? '<button class="btn dark sm" data-act="gdisband">Disband guild</button>'
-          : '<button class="btn dark sm" data-act="gleave">Leave guild</button>'}</div>
+        ${pending.length && !roster ? `<p class="gnote">${plural(pending.length, 'join request')} waiting for you. <button class="linkbtn" data-act="gsub" data-sub="roster">See requests</button></p>` : ''}
+        <nav class="subtabs" role="tablist" aria-label="Guild">
+          ${sub('needs', 'Who needs what')}${sub('roster', 'Roster', pending.length ? `<span class="badge" title="Join requests">${pending.length}</span>` : '')}
+        </nav>
       </section>
-      ${renderNeeds()}
-      ${renderRoster()}`;
+      ${roster ? renderJoinRequests(pending) + renderRoster() : renderNeeds()}`;
+  }
+  function renderJoinRequests(pending) {
+    if (!pending.length) return '';
+    return `<section class="frame">
+      <div class="frame-title">Join requests<small>${plural(pending.length, 'person')} asked to join with your invite link</small></div>
+      ${pending.map(m => `<div class="member pending"><b>${esc(m.name)}</b>
+        <span class="mact"><button class="btn sm" data-act="gapprove" data-uid="${esc(m.uid)}">Approve</button><button class="btn dark sm" data-act="gkick" data-uid="${esc(m.uid)}">Decline</button></span></div>`).join('')}
+    </section>`;
+  }
+  // Below the roster: the invite link (officers) and leaving or disbanding the guild.
+  function rosterFooter() {
+    const link = G.invite ? `${location.origin}${location.pathname}#join=${G.gid}.${G.invite}` : '';
+    return `${G.officer ? `<h3 class="sub-h">Invite members</h3>
+        <p class="fineprint">Send this link to guild members. You approve each request.</p>
+        <div class="row invite"><input readonly id="inviteLink" value="${esc(link)}" aria-label="Invite link"><button class="btn" data-act="gcopy">Copy link</button><button class="btn dark sm" data-act="grotate" title="The old link stops working">New link</button></div>` : ''}
+      <div class="row gleave">${G.me.status === 'owner'
+        ? '<button class="btn dark sm" data-act="gdisband">Disband guild</button>'
+        : '<button class="btn dark sm" data-act="gleave">Leave guild</button>'}</div>`;
   }
 
   /* ================= settings ================= */
@@ -1138,9 +1158,14 @@
   const actions = {
     tab(b) {
       UI.tab = b.dataset.tab;
-      history.replaceState(null, '', '#' + UI.tab);
+      history.replaceState(null, '', tabHash());
       render();
       window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    gsub(b) {
+      UI.gtab = b.dataset.sub === 'roster' ? 'roster' : 'needs';
+      history.replaceState(null, '', tabHash());
+      render();
     },
     slot(b) {
       UI.slot = b.dataset.slot;
@@ -1257,7 +1282,7 @@
       if (confirm(`Disband ${G.guild ? G.guild.name : 'the guild'}? Everyone is removed and the guild page is gone. This cannot be undone.`)) guildOp(disbandGuild);
     },
     gclear() { guildOp(() => setProfile({ guild: null })); },
-    gjoincancel() { UI.join = null; history.replaceState(null, '', '#guild'); render(); },
+    gjoincancel() { UI.join = null; history.replaceState(null, '', tabHash()); render(); },
   };
   function copyField(id, msg) {
     const ta = document.getElementById(id);
@@ -1828,7 +1853,7 @@
     }
     await setProfile({ guild: gid });
     UI.join = null;
-    history.replaceState(null, '', '#guild');
+    history.replaceState(null, '', tabHash());
     toast('Request sent. You can use the tracker as usual while you wait.');
   }
   const setMember = (m, data) => fb.fsM.setDoc(ref('guilds', G.gid, 'members', m), data, { merge: true });

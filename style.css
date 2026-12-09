@@ -633,3 +633,14 @@ footer.foot .fan { display: inline-block; margin-top: 4px; font-size: 12px; colo
 
 /* ---------- new version on the site ---------- */
 .updatebar { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 12px; padding: 8px 10px 8px 16px; border: 1px solid var(--gold-dim); border-radius: 8px; background: #1d140b; color: var(--ink); font-size: 14px; box-shadow: 0 6px 24px rgba(0,0,0,.6); max-width: calc(100% - 24px); }
+
+/* ---------- guild sub-tabs ---------- */
+.view > section.frame.ghead { padding-bottom: 14px; }
+.ghead .gnote { margin: 4px 0 10px; color: var(--gold); }
+.subtabs { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+.ghead .gnote { text-align: center; }
+.subtab { display: inline-flex; align-items: center; padding: 6px 16px; border: 1px solid var(--bronze); border-radius: 16px; background: rgba(0,0,0,.35); color: var(--muted); font: 700 14px 'Alegreya SC', serif; letter-spacing: .03em; cursor: pointer; }
+.subtab:hover { color: var(--ink); border-color: var(--gold-dim); }
+.subtab.active { border-color: var(--gold); color: var(--gold); background: rgba(255, 209, 0, .08); box-shadow: 0 0 8px rgba(255, 209, 0, .18); }
+.subtab .badge { display: inline-block; min-width: 20px; padding: 0 6px; margin-left: 6px; border-radius: 10px; font: 700 12px/18px 'Alegreya', serif; background: #5a0c06; color: var(--gold); border: 1px solid #000; box-shadow: 0 0 0 1px var(--gold-dim); text-align: center; }
+.row.gleave { margin-top: 18px; }
