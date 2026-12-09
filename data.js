@@ -37,16 +37,20 @@ const CLASSES = {
   druid:   { name: 'Druid',   color: '#FF7C0A', ranged: 'Idol' },
 };
 
-// Classic race/class combinations. Faction decides Horde/Alliance quest and reputation items.
+// WoW: Forever race/class combinations (Blizzard's tables): the Classic ones plus Orc Mage, Troll Warlock,
+// Undead Paladin, Human Hunter, Gnome Priest, Dwarf Shaman and the new Skyborne race, one per faction.
+// Faction decides Horde/Alliance quest and reputation items.
 const RACES = {
-  orc:      { name: 'Orc',       faction: 'H', classes: ['warrior', 'hunter', 'rogue', 'shaman', 'warlock'] },
-  undead:   { name: 'Undead',    faction: 'H', classes: ['warrior', 'rogue', 'priest', 'mage', 'warlock'] },
-  tauren:   { name: 'Tauren',    faction: 'H', classes: ['warrior', 'hunter', 'shaman', 'druid'] },
-  troll:    { name: 'Troll',     faction: 'H', classes: ['warrior', 'hunter', 'rogue', 'priest', 'shaman', 'mage'] },
-  human:    { name: 'Human',     faction: 'A', classes: ['warrior', 'paladin', 'rogue', 'priest', 'mage', 'warlock'] },
-  dwarf:    { name: 'Dwarf',     faction: 'A', classes: ['warrior', 'paladin', 'hunter', 'rogue', 'priest'] },
-  nightelf: { name: 'Night Elf', faction: 'A', classes: ['warrior', 'hunter', 'rogue', 'priest', 'druid'] },
-  gnome:    { name: 'Gnome',     faction: 'A', classes: ['warrior', 'rogue', 'mage', 'warlock'] },
+  orc:        { name: 'Orc',                 faction: 'H', classes: ['warrior', 'hunter', 'rogue', 'shaman', 'mage', 'warlock'] },
+  undead:     { name: 'Undead',              faction: 'H', classes: ['warrior', 'paladin', 'rogue', 'priest', 'mage', 'warlock'] },
+  tauren:     { name: 'Tauren',              faction: 'H', classes: ['warrior', 'hunter', 'shaman', 'druid'] },
+  troll:      { name: 'Troll',               faction: 'H', classes: ['warrior', 'hunter', 'rogue', 'priest', 'shaman', 'mage', 'warlock'] },
+  windshaper: { name: 'Windshaper Skyborne', faction: 'H', classes: ['warrior', 'hunter', 'rogue', 'shaman', 'druid'] },
+  human:      { name: 'Human',               faction: 'A', classes: ['warrior', 'paladin', 'hunter', 'rogue', 'priest', 'mage', 'warlock'] },
+  dwarf:      { name: 'Dwarf',               faction: 'A', classes: ['warrior', 'paladin', 'hunter', 'rogue', 'priest', 'shaman'] },
+  nightelf:   { name: 'Night Elf',           faction: 'A', classes: ['warrior', 'hunter', 'rogue', 'priest', 'druid'] },
+  gnome:      { name: 'Gnome',               faction: 'A', classes: ['warrior', 'rogue', 'priest', 'mage', 'warlock'] },
+  highorder:  { name: 'High Order Skyborne', faction: 'A', classes: ['warrior', 'hunter', 'rogue', 'mage', 'druid'] },
 };
 const FACTIONS = { H: 'Horde', A: 'Alliance' };
 
