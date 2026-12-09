@@ -703,15 +703,39 @@
     if (changed !== 'weapon') form.weapon.innerHTML = weaponOptions(form.cls.value, form.spec.value);
   }
 
-  function renderWelcome() {
-    const signin = cloudReady && !cloud.user
-      ? `<p>Already have characters, here or on another computer? <button class="btn gbtn sm" data-act="signin"><span class="g">G</span> Sign in with Google</button> and they come back.</p>` : '';
-    const invite = UI.join ? `<p class="invite-note">You opened a guild invite link. Create your character first, then go to the Guild tab to join.</p>` : '';
+  // Signed out: the site is only usable with an account, so this is all there is.
+  function renderLanding() {
+    const invite = UI.join ? `<p class="invite-note">You've been invited to join a guild. Sign in to see which one and ask to join.</p>` : '';
+    const msg = cloud.status === 'error' ? `<p class="syncstate error">${esc(cloud.msg)}</p>`
+      : cloud.status === 'syncing' ? `<p class="muted">${esc(cloud.msg)}</p>` : '';
+    const point = (icon, title, text) => `<div class="lpoint"><img src="${ICON(icon)}" alt=""><div><b>${title}</b><span>${text}</span></div></div>`;
+    return `<section class="frame landing">
+      <div class="lclasses">${Object.keys(CLASSES).map(k => `<img src="${ICON('classicon_' + k, 'medium')}" alt="" title="${esc(CLASSES[k].name)}">`).join('')}</div>
+      <h1>BiS Tracker</h1>
+      <p class="ltag">Pre-raid Best-in-Slot for WoW: Forever, for you and your guild</p>
+      ${invite}
+      <div class="lpoints">
+        ${point('inv_helmet_62', 'Your BiS list', 'Every class and spec, from the Wowhead guides. Tick what you have and see what to chase next.')}
+        ${point('inv_misc_map_01', 'Loot plan', 'All your open upgrades per dungeon and boss, with the best runs first.')}
+        ${point('inv_banner_02', 'Your guild', 'See who needs what from each boss, with everyone&#39;s wishlist.')}
+      </div>
+      <div class="lsignin">
+        <button class="btn gbtn big" data-act="signin"><span class="g">G</span> Sign in with Google</button>
+        ${msg}
+        <p class="fineprint">You need a Google account. Your characters are saved to it, so they follow you to every computer. Your guild sees your characters and wishlist, never your email address.</p>
+      </div>
+    </section>`;
+  }
+
+  // Signed in without characters yet.
+  function renderFirstChar() {
+    const invite = UI.join ? `<p class="invite-note">After this you can ask to join the guild from your invite link.</p>` : '';
     return `<section class="frame welcome">
-      <div class="frame-title">Welcome, adventurer<small>Pre-raid Best-in-Slot tracker for WoW: Forever</small></div>
-      <p>Pick your character and spec. You get the Wowhead BiS list for your spec, a loot plan per dungeon, a raid checklist and, with your guild, a list of who needs what.</p>
-      ${invite}${signin}
+      <div class="frame-title">Welcome, adventurer<small>Create your first character</small></div>
+      <p>Pick your character and spec to get the Wowhead BiS list for it. You can add more characters later.</p>
+      ${invite}
       ${newCharForm({ first: true })}
+      ${cloud.user ? '<p class="fineprint" style="margin-top:14px">Wrong Google account? <button class="linkbtn" data-act="signout">Sign out</button></p>' : ''}
     </section>`;
   }
 
@@ -955,9 +979,21 @@
     syncCur();
     const active = document.activeElement;
     const keepBind = active && active.dataset && active.dataset.bind;
+    const foot = `<footer class="foot">Data: <a href="${GUIDES_URL}" target="_blank" rel="noopener">Wowhead class guides (WoW: Forever)</a> · Tooltips by Wowhead</footer>`;
+    // Until we know who you are and what you have. Characters saved on this computer by a signed-in account show right away.
+    const knownHere = !!(C && L.owner);
+    if (cloudReady && ((cloud.loading && !knownHere) || (cloud.user && !cloud.charsLoaded && !C))) {
+      app.innerHTML = '<p class="loading">Summoning your gear…</p>';
+      return;
+    }
+    if (cloudReady && !cloud.user) {
+      document.title = 'BiS Tracker · WoW: Forever';
+      app.innerHTML = renderLanding() + foot;
+      return;
+    }
     if (!C) {
       document.title = 'BiS Tracker · WoW: Forever';
-      app.innerHTML = `${renderWelcome()}<footer class="foot">Data: <a href="${GUIDES_URL}" target="_blank" rel="noopener">Wowhead class guides (WoW: Forever)</a> · Tooltips by Wowhead</footer>`;
+      app.innerHTML = renderFirstChar() + foot;
       return;
     }
     const infos = allSlotInfo();
@@ -1266,7 +1302,7 @@
   const FB_VER = '13.4.0';
   const FB_URL = m => `https://www.gstatic.com/firebasejs/${FB_VER}/firebase-${m}.js`;
   const cloudReady = typeof FIREBASE_CONFIG === 'object' && !!FIREBASE_CONFIG && !!FIREBASE_CONFIG.apiKey;
-  const cloud = { status: 'off', msg: cloudReady ? 'Connecting…' : 'Cloud sync is not set up yet.', at: null, user: null, loading: cloudReady };
+  const cloud = { status: 'off', msg: cloudReady ? 'Connecting…' : 'Cloud sync is not set up yet.', at: null, user: null, loading: cloudReady, charsLoaded: false };
   let fb = null;                 // { auth, db, authM, fsM }
   let subs = [];                 // account listeners
   let gsubs = [];                // guild listeners
@@ -1342,6 +1378,7 @@
     stopAll(subs);
     setGuild(null);
     cloud.user = user ? { uid: user.uid, name: user.displayName || 'you' } : null;
+    cloud.charsLoaded = false;
     if (!user) { setSync('off', 'Not signed in on this computer.'); render(); return; }
     if (L.owner && L.owner !== user.uid) {
       // characters this browser synced for another Google account stay with that account
@@ -1354,7 +1391,7 @@
     firstChars = true;
     G.loading = true;
     setSync('syncing', 'Loading your characters…');
-    subs.push(fb.fsM.onSnapshot(col('users', user.uid, 'characters'), onChars, e => setSync('error', fsErr(e))));
+    subs.push(fb.fsM.onSnapshot(col('users', user.uid, 'characters'), onChars, e => { cloud.charsLoaded = true; setSync('error', fsErr(e)); render(); }));
     subs.push(fb.fsM.onSnapshot(profileRef(), onProfile, e => { G.loading = false; setSync('error', fsErr(e)); }));
     render();
   }
@@ -1370,6 +1407,8 @@
   function onChars(snap) {
     const first = firstChars;
     firstChars = false;
+    cloud.charsLoaded = true;
+    const fromCache = !!(snap.metadata && snap.metadata.fromCache); // offline: the list may be incomplete
     const seen = new Set();
     const changed = new Set();
     let removed = false;
@@ -1392,7 +1431,7 @@
       }
     }
     for (const id of Object.keys(L.chars)) {
-      if (seen.has(id) || dirty.has(id)) continue;
+      if (seen.has(id) || dirty.has(id) || fromCache) continue;
       // synced before but gone from the cloud: deleted on another computer
       if (syncedIds()[id]) { delete L.chars[id]; delete syncedIds()[id]; removed = true; }
       else dirty.add(id); // new on this computer: upload
@@ -1477,11 +1516,13 @@
       const provider = new fb.authM.GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' }); // always let you pick which Google account
       setSync('syncing', 'Waiting for Google sign-in…');
+      if (!cloud.user) render();
       await fb.authM.signInWithPopup(fb.auth, provider);
     } catch (e) {
       const c = (e && e.code) || '';
       if (c === 'auth/popup-closed-by-user' || c === 'auth/cancelled-popup-request') setSync('off', 'Sign-in cancelled.');
       else setSync('error', authErr(e));
+      if (!cloud.user) render();
     }
   }
   // Save every pending change to the cloud. Gives up after `ms` (for example when offline); returns true when all is saved.

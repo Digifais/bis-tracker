@@ -4,12 +4,14 @@ A Classic-styled pre-raid Best-in-Slot tracker for every class and spec, for you
 
 **Live:** https://digifais.github.io/shadow-priest-bis-tracker/
 
+You sign in with Google to use it. Your characters are saved to your account and follow you to every computer; signing out removes them from that computer until you sign in again.
+
 - **Characters**: add as many as you like (any race, class and spec) and switch between them at the top. Each character has its own gear, rules, checklist and notes.
 - **Character**: paper doll with every slot of your class (two-hander or main hand + off hand, and wand, bow, libram, totem or idol). ✓ means you own the best item you can get, ▲ means an upgrade is available. Click a slot to see all options; ★ puts an item on your wishlist.
 - **Loot Plan**: every open upgrade grouped by dungeon and boss, with the best runs first. Also covers the Undermine Reals vendor, quests, vendors and reputation, Tier 0.5 and the Darkmoon Faire.
 - **Raid Prep**: countdown to raid night, a raid checklist for your class, enchants from the guide, and notes.
 - **Guild**: create a guild and send the invite link; the guild leader and officers approve each request. Members see a "who needs what" list per dungeon and boss (upgrades and wishlists of everyone) and a roster with everyone's progress.
-- **Settings & Sync**: your characters, rules (no crafting, no auction house, no PvP, no Tier 0.5 chain, no Undermine Reals vendor), sign in with Google to sync live between computers, raid night, and a backup code.
+- **Settings & Sync**: your characters, rules (no crafting, no auction house, no PvP, no Tier 0.5 chain, no Undermine Reals vendor), live sync between computers, raid night, and a backup code.
 
 Gear lists come from the [Wowhead class guides for WoW: Forever](https://www.wowhead.com/forever/guides/classes) (Phase 1).
 Quest and reputation items are filtered for your faction. Hidden items still show greyed out per slot.
