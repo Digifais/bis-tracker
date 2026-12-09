@@ -193,8 +193,8 @@
     const d = nextRaid();
     const ms = d - Date.now();
     if (ms <= 0) return { live: true, text: 'Raid is on — good luck!' };
-    const days = Math.floor(ms / 864e5), hrs = Math.floor((ms % 864e5) / 36e5), mins = Math.floor((ms % 36e5) / 6e4);
-    return { live: false, text: `${days ? days + 'd ' : ''}${hrs}h ${String(mins).padStart(2, '0')}m` };
+    const days = Math.floor(ms / 864e5), hrs = Math.floor((ms % 864e5) / 36e5), mins = Math.floor((ms % 36e5) / 6e4), secs = Math.floor((ms % 6e4) / 1e3);
+    return { live: false, text: `${days ? days + 'd ' : ''}${hrs}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s` };
   }
   const raidWhen = () => `${DAYS[S.raid.day]} ${esc(S.raid.time)}`;
   function raidTimerHTML() {
@@ -896,7 +896,7 @@
     if (el) el.innerHTML = raidTimerHTML();
     const big = document.getElementById('bigCountdown');
     if (big) { const c = countdownParts(); big.textContent = c.text; big.classList.toggle('live', c.live); }
-  }, 20000);
+  }, 1000);
 
   window.addEventListener('focus', () => pull());
   document.addEventListener('visibilitychange', () => {

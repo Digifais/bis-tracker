@@ -141,13 +141,13 @@ button { font: inherit; color: inherit; }
 .xp.gold .fill { background: linear-gradient(180deg, #ffe680, #e0a800 50%, #8a5d00); box-shadow: 0 0 10px rgba(255, 200, 0, .45); }
 
 .raid {
-  text-align: center; padding: 8px 16px; min-width: 190px;
+  text-align: center; padding: 8px 16px; min-width: 230px;
   border: 1px solid var(--bronze); border-radius: 6px;
   background: linear-gradient(180deg, rgba(60, 10, 10, .55), rgba(20, 5, 5, .6));
   box-shadow: inset 0 0 18px rgba(0,0,0,.8);
 }
 .rt-label { font: 700 12px 'Alegreya SC', serif; color: var(--muted); letter-spacing: .05em; }
-.rt-big { font: 700 24px/1.2 'Cinzel', serif; color: var(--gold); text-shadow: 0 2px 0 #000; }
+.rt-big { font: 700 24px/1.2 'Cinzel', serif; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--gold); text-shadow: 0 2px 0 #000; }
 .rt-big.live { color: #ff6b4a; font-size: 18px; animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .55; } }
 
@@ -426,7 +426,7 @@ details.fold > div { padding-top: 8px; }
 .parchment h2, .parchment h3 { font-family: 'Cinzel', serif; color: #4a1f05; margin: 0 0 10px; }
 .parchment h2 { font-size: 26px; text-align: center; }
 .parchment h3 { font-size: 18px; border-bottom: 1px solid rgba(74, 31, 5, .3); padding-bottom: 4px; margin-top: 18px; }
-.parchment .countdown { text-align: center; font: 900 clamp(30px, 6vw, 46px)/1.1 'Cinzel', serif; color: #6b1a05; margin: 4px 0 2px; }
+.parchment .countdown { text-align: center; font: 900 clamp(30px, 6vw, 46px)/1.1 'Cinzel', serif; font-variant-numeric: tabular-nums; color: #6b1a05; margin: 4px 0 2px; }
 .parchment .countdown.live { color: #a01a05; }
 .parchment .when { text-align: center; font: 500 16px 'Alegreya SC', serif; color: #6b4a22; }
 .ready-row { display: flex; justify-content: center; gap: 30px; flex-wrap: wrap; margin: 16px 0 6px; }
