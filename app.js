@@ -705,7 +705,7 @@
 
   function renderWelcome() {
     const signin = cloudReady && !cloud.user
-      ? `<p>Already set up on another computer? <button class="btn gbtn sm" data-act="signin"><span class="g">G</span> Sign in with Google</button> and your characters come along.</p>` : '';
+      ? `<p>Already have characters, here or on another computer? <button class="btn gbtn sm" data-act="signin"><span class="g">G</span> Sign in with Google</button> and they come back.</p>` : '';
     const invite = UI.join ? `<p class="invite-note">You opened a guild invite link. Create your character first, then go to the Guild tab to join.</p>` : '';
     return `<section class="frame welcome">
       <div class="frame-title">Welcome, adventurer<small>Pre-raid Best-in-Slot tracker for WoW: Forever</small></div>
@@ -1009,6 +1009,7 @@
     const c = L.chars[id];
     if (!c || !confirm(`Delete ${c.name}? Their gear progress is removed from this computer${cloud.user ? ' and the cloud' : ''}. This cannot be undone.`)) return;
     delete L.chars[id];
+    deletedIds.add(id);
     syncCur();
     persist();
     queuePush(id);
@@ -1236,7 +1237,7 @@
           if (!confirm(`Import ${plural(n, 'character')}? Characters with the same name on this computer are replaced; others are kept.`)) return;
           for (const c of Object.values(st.chars)) {
             const same = Object.values(L.chars).find(x => x.name === c.name && x.id !== c.id);
-            if (same) { delete L.chars[same.id]; queuePush(same.id); }
+            if (same) { delete L.chars[same.id]; deletedIds.add(same.id); queuePush(same.id); }
             L.chars[c.id] = c; c.updatedAt = Date.now(); queuePush(c.id);
           }
           L.prefs = st.prefs; L.prefs.updatedAt = Date.now(); profileDirty = true;
@@ -1274,6 +1275,7 @@
   const dirty = new Set();
   let profileDirty = false;
   let pushTimer = null, pushing = false, again = false;
+  const deletedIds = new Set(); // characters deleted on purpose on this page (only these are deleted in the cloud)
 
   function syncPillInner() {
     let label;
@@ -1441,7 +1443,9 @@
       for (const id of ids) {
         const c = L.chars[id];
         if (!c) {
+          if (!deletedIds.has(id)) continue; // gone from this computer (signed out in another tab), not deleted: keep the cloud copy
           await fb.fsM.deleteDoc(charRef(id));
+          deletedIds.delete(id);
           delete syncedIds()[id];
           if (G.approved) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'chars', `${uid()}_${id}`)).catch(() => {});
           continue;
@@ -1480,10 +1484,44 @@
       else setSync('error', authErr(e));
     }
   }
+  // Save every pending change to the cloud. Gives up after `ms` (for example when offline); returns true when all is saved.
+  async function saveEverything(ms = 10000) {
+    const until = Date.now() + ms;
+    const work = (async () => {
+      let first = true;
+      while (Date.now() < until && (first || pushing || pushTimer || dirty.size || profileDirty)) {
+        if (pushing) { await new Promise(r => setTimeout(r, 150)); continue; }
+        first = false;
+        await flush();
+        if (cloud.status === 'error') return;
+      }
+    })();
+    await Promise.race([work, new Promise(r => setTimeout(r, ms))]);
+    return !pushing && !pushTimer && !dirty.size && !profileDirty && cloud.status !== 'error';
+  }
+
+  // Signing out saves everything, then removes your characters from this computer: they come back when you sign in again.
   async function signOutCloud() {
-    if (!fb || !confirm('Sign out on this computer? Your characters stay saved here and in the cloud.')) return;
-    if (pushTimer || dirty.size) await flush();
+    if (!fb || !cloud.user) return;
+    if (!confirm('Sign out on this computer?\n\nYour characters are saved in the cloud and disappear from this computer until you sign in again.')) return;
+    setSync('syncing', 'Saving everything before you sign out…');
+    if (!(await saveEverything())) {
+      if (cloud.status !== 'error') setSync('error', 'Could not reach the cloud. Your changes are saved on this computer and sync when you are back online.');
+      alert('Your latest changes could not be saved to the cloud yet, so you are still signed in and nothing is lost.\n\nCheck your internet connection and try again.');
+      return;
+    }
+    // stop listening first, so nothing from the cloud lands on this computer after it is cleared
+    stopAll(subs);
+    setGuild(null);
+    clearTimeout(pushTimer); pushTimer = null;
+    dirty.clear(); deletedIds.clear(); profileDirty = false;
+    L = emptyStore();
+    syncCur();
+    UI.addChar = false; UI.slot = 'head';
+    try { localStorage.removeItem(LS_V1); } catch { /* ignore */ }
+    persist();
     await fb.authM.signOut(fb.auth);
+    toast('Signed out. Sign in again to get your characters back.');
   }
 
   function syncBoxInner() {
