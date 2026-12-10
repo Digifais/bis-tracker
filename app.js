@@ -97,7 +97,10 @@
       showSide: !!s.showSide,
       rules: {},
       goal: GOAL_BY_KEY[s.goal] ? s.goal : 'best',
+      bnet: null, // { name, region, at }: where Battle.net sync finds this character, and when it last did
     };
+    const bn = obj(s.bnet);
+    if (bn.name && BNET_REGIONS[bn.region]) c.bnet = { name: String(bn.name).slice(0, NAME_MAX), region: bn.region, at: Number(bn.at) || 0 };
     if (!SPECS[specKey(c)]) c.spec = legacy ? 'shadow' : specsOf(cls)[0];
     if (c.weapon !== '1h' && c.weapon !== '2h') c.weapon = legacy ? '2h' : defaultWeapon(c.cls, c.spec);
     if (CLASSES[cls].no2h) c.weapon = '1h';
@@ -194,6 +197,9 @@
     gfilter: 'all',
     gwish: false,
     addChar: false,
+    bnet: null,          // Battle.net sync: null, 'form' (asking name and region) or 'busy'
+    bnetErr: '',
+    bnetTry: null,       // the name and region last typed in the form, kept when Battle.net can't find them
     folds: new Set(),    // open <details data-fold> in the slot panel
   };
   const jm = location.hash.match(/^#join=([A-Za-z0-9]+)\.([A-Za-z0-9]+)$/);
@@ -720,6 +726,7 @@
             ${dollSlot(infos.ranged, 0, '')}
           </div>
         </div>
+        ${bnetBar()}
       </section>
       ${renderSlotPanel(infos[UI.slot])}
     </div>`;
@@ -949,6 +956,100 @@
         ${mine ? `<a class="btn dark" href="${esc(mine.url)}" target="_blank" rel="noopener" title="The same sim on wowsims.com">Open full screen ↗</a>` : ''}
       </div>
     </div>`;
+  }
+
+  /* ================= battle.net sync ================= */
+  // The Battle.net gear sync worker (tools/bnet-worker.js, on Cloudflare). Empty: no sync button.
+  const BNET_URL = '';
+  const BNET_PART = /^\p{L}{2,24}$/u;
+  function ago(t) {
+    const m = Math.round((Date.now() - t) / 60000);
+    return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
+  }
+  function bnetBar() {
+    if (!BNET_URL) return '';
+    const c = rawC(), b = c.bnet;
+    if (UI.bnet === 'form') {
+      const t = UI.bnetTry || b || { name: c.name, region: 'eu' };
+      return `<form class="addform bnetform" data-form="bnet">
+        <label>Name in the game<input type="text" name="name" required maxlength="${NAME_MAX}" autocomplete="off" spellcheck="false" value="${esc(t.name)}" placeholder="First and last name"></label>
+        <label>Region<select name="region">${Object.entries(BNET_REGIONS).map(([k, n]) => `<option value="${k}" ${t.region === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+        ${UI.bnetErr ? `<p class="full bneterr" role="alert">${UI.bnetErr}</p>` : ''}
+        <p class="full fineprint">Your profile has to be shared: in your Battle.net account settings, under <b>Privacy</b>, turn on <b>Community Sites and Apps</b>. Sync ticks the gear you wear; items in your bags or bank you still tick yourself.</p>
+        <div class="full"><button class="btn" type="submit">Sync gear</button> <button class="btn dark" type="button" data-act="bnetcancel">Cancel</button></div>
+      </form>`;
+    }
+    const busy = UI.bnet === 'busy';
+    return `<div class="bnetbar">
+      <button class="btn sm" data-act="bnetsync" ${busy ? 'disabled' : ''}>${busy ? 'Syncing…' : '⟳ Sync gear from Battle.net'}</button>
+      <span class="muted">${b ? `${esc(b.name)} · ${esc(BNET_REGIONS[b.region])}${b.at ? ` · synced ${ago(b.at)}` : ''} · <button class="linkbtn" data-act="bnetedit">Change</button>`
+        : 'Ticks the gear you wear in the game.'}</span>
+    </div>`;
+  }
+  // Ask the worker what the character wears, and tick it. Sync only adds: it never unticks what you have.
+  async function bnetSync(name, region) {
+    const c = rawC();
+    if (!c || !BNET_URL || UI.bnet === 'busy') return;
+    const id = c.id;
+    UI.bnet = 'busy'; UI.bnetErr = ''; UI.bnetTry = { name, region }; render();
+    let res = null, body = {};
+    try {
+      res = await fetch(`${BNET_URL}?region=${encodeURIComponent(region)}&name=${encodeURIComponent(name.toLowerCase().replace(/ /g, '-'))}`);
+      body = await res.json().catch(() => ({}));
+    } catch { res = null; }
+    UI.bnet = null;
+    const ch = L.chars[id];
+    if (!ch) { render(); return; } // deleted while waiting
+    if (!res || !res.ok) {
+      if (res && res.status === 404) {
+        UI.bnet = 'form';
+        UI.bnetErr = `Battle.net can't find <b>${esc(name)}</b> in ${esc(BNET_REGIONS[region])}. Check the name and region, and that your profile is shared (see below).`;
+        render();
+      } else {
+        render();
+        toast(`Couldn't get your gear from Battle.net${res ? ` (error ${res.status}${body.detail ? `, ${esc(String(body.detail))}` : ''})` : ''}. Try again in a minute.`);
+      }
+      return;
+    }
+    UI.bnetTry = null;
+    const before = JSON.stringify({ have: ch.have, skip: ch.skip, wish: ch.wish, enchants: ch.enchants });
+    const undo = () => { const o = JSON.parse(before); Object.assign(ch, o); commit({ id }); };
+    const views = [ch].concat(ch.spec2 ? [asSpec(ch, true)] : []); // the off spec's list counts too: gear is per character
+    const byWh = new Map();
+    for (const v of views) for (const it of allItems(v)) {
+      const wh = Number(it.custom ? it.wh : it.id);
+      if (wh && !byWh.has(wh)) byWh.set(wh, it);
+    }
+    const worn = (Array.isArray(body.items) ? body.items : []).filter(x => x && BNET_SLOT[x.slot] && Number(x.id));
+    const count = new Map();
+    for (const x of worn) count.set(Number(x.id), (count.get(Number(x.id)) || 0) + 1);
+    const added = [], other = [];
+    for (const [wh, n] of count) {
+      const it = byWh.get(wh);
+      if (!it) { other.push(wh); continue; }
+      const want = n >= 2 ? 2 : true; // the same weapon in both hands
+      if (ch.have[it.id] === 2 || (ch.have[it.id] && want === true)) continue;
+      ch.have[it.id] = want;
+      delete ch.skip[it.id];
+      delete ch.wish[it.id];
+      added.push(it);
+    }
+    // enchants: the guide's enchant for a slot counts as done when the item you wear there has it
+    let ench = 0;
+    for (const v of views) for (const e of enchantList(v)) {
+      const eff = SIM_ENCHANTS[`${e.type}:${e.id}`];
+      const k = (v.isOff ? v.spec + ':' : '') + e.key;
+      if (!eff || ch.enchants[k]) continue;
+      const slot = e.key === 'twohand' || e.key === 'weapon' ? 'mainhand' : e.key; // Blizzard calls any weapon "main hand"
+      if (worn.some(x => BNET_SLOT[x.slot] === slot && (x.enchants || []).map(Number).includes(eff))) { ch.enchants[k] = true; ench++; }
+    }
+    ch.bnet = { name, region, at: Date.now() };
+    commit({ id });
+    const done = [];
+    if (added.length) done.push(`ticked ${added.slice(0, 3).map(it => `<b class="q${quality(it)}">${esc(it.name)}</b>`).join(', ')}${added.length > 3 ? ` and ${added.length - 3} more` : ''}`);
+    if (ench) done.push(`${plural(ench, 'enchant')} done`);
+    toast(`Synced from Battle.net: ${done.length ? done.join(', ') + '.' : 'everything you wear was already ticked.'}`
+      + (other.length ? ` ${plural(other.length, 'item')} you wear ${other.length === 1 ? "isn't" : "aren't"} on your guide's list.` : ''), (added.length || ench) ? undo : null);
   }
 
   /* ================= raid prep ================= */
@@ -1627,6 +1728,7 @@
     if (!L.chars[id]) return;
     L.active = id; persist(); syncCur();
     UI.slot = 'head';
+    if (UI.bnet === 'form') { UI.bnet = null; UI.bnetErr = ''; UI.bnetTry = null; }
     render();
   }
   function deleteChar(id) {
@@ -1773,6 +1875,14 @@
       if (f) { f.scrollIntoView({ block: 'center' }); f.focus(); }
     },
     delchar(b) { deleteChar(b.dataset.id); },
+    bnetsync() {
+      const b = rawC().bnet;
+      if (b) { bnetSync(b.name, b.region); return; }
+      UI.bnet = 'form'; UI.bnetErr = ''; UI.bnetTry = null; render();
+      const f = app.querySelector('form[data-form="bnet"] input[name="name"]'); if (f) f.focus();
+    },
+    bnetedit() { UI.bnet = 'form'; UI.bnetErr = ''; UI.bnetTry = null; render(); const f = app.querySelector('form[data-form="bnet"] input[name="name"]'); if (f) f.select(); },
+    bnetcancel() { UI.bnet = null; UI.bnetErr = ''; UI.bnetTry = null; render(); },
     addchar() { UI.addChar = true; render(); const f = app.querySelector('form[data-form="newchar"] input[name="first"]'); if (f) f.focus(); },
     cancelnew() { UI.addChar = false; render(); },
     syncnow() { for (const id of Object.keys(L.chars)) dirty.add(id); profileDirty = true; flush(); },
@@ -1926,6 +2036,17 @@
     if (!kind) return;
     e.preventDefault();
     const data = Object.fromEntries(new FormData(f).entries());
+    if (kind === 'bnet') {
+      const name = String(data.name || '').trim().replace(/\s+/g, ' ');
+      const parts = name.split(' ');
+      if (parts.length !== 2 || !parts.every(x => BNET_PART.test(x))) {
+        UI.bnetErr = 'Use your first and last name as they are in the game, e.g. <b>Lyra Ashgrove</b>.';
+        render();
+        return;
+      }
+      bnetSync(name, BNET_REGIONS[data.region] ? data.region : 'eu');
+      return;
+    }
     if (kind === 'event') {
       if (!G.officer || !UI.edit) return;
       const title = String(data.title || '').trim().slice(0, 60);

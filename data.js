@@ -15,6 +15,12 @@ const RANKS = {
   Situational: { v: 1, label: 'Situational', cls: 'r-sit' },
 };
 
+// Battle.net gear sync: the regions WoW: Forever runs in, and Blizzard's slot names for ours.
+const BNET_REGIONS = { eu: 'Europe', us: 'Americas', kr: 'Korea', tw: 'Taiwan' };
+const BNET_SLOT = { HEAD: 'head', NECK: 'neck', SHOULDER: 'shoulder', BACK: 'back', CHEST: 'chest', WRIST: 'wrist', HANDS: 'hands',
+  WAIST: 'waist', LEGS: 'legs', FEET: 'feet', FINGER_1: 'ring', FINGER_2: 'ring', TRINKET_1: 'trinket', TRINKET_2: 'trinket',
+  MAIN_HAND: 'mainhand', OFF_HAND: 'offhand', RANGED: 'ranged' };
+
 // What counts as done on the pre-raid bar, chosen per character. A slot is done when you own an item graded at least
 // this high, or the best you can get if your rules leave nothing that good for it.
 const GOALS = [

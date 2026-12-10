@@ -1,0 +1,93 @@
+/* Battle.net gear sync for the BiS Tracker: a Cloudflare Worker.
+ *
+ * The tracker is a static site, so it can't keep a secret. This worker holds the Blizzard API key and does one thing:
+ * read the gear a WoW: Forever character is wearing. Paste it into a Worker in the Cloudflare dashboard and set:
+ *   BLIZZARD_CLIENT_ID      your client's ID from https://develop.battle.net/access/clients
+ *   BLIZZARD_CLIENT_SECRET  that client's secret (add it as a Secret, not as plain text)
+ *   ALLOWED_ORIGINS         optional: sites allowed to use it, comma-separated (default https://digifais.github.io)
+ *
+ * GET /?region=eu&name=first-last  →  { name, region, items: [{ slot, id, name, enchants: [effect ids] }] }
+ * Errors: 400 bad-request, 403 origin, 404 not-found (no such character, or its profile isn't shared), 502 blizzard.
+ */
+
+const REGIONS = ['us', 'eu', 'kr', 'tw'];
+const CACHE_MS = 5 * 60 * 1000; // the same character again within 5 minutes is answered from memory
+const NAME_PART = /^[\p{L}]{2,24}$/u;
+
+let token = null;        // { value, until } — one token per worker instance, renewed shortly before it expires
+const recent = new Map(); // "region/name" → { at, status, body }
+
+export default {
+  async fetch(req, env) {
+    const allowed = String(env.ALLOWED_ORIGINS || 'https://digifais.github.io').split(',').map(s => s.trim()).filter(Boolean);
+    const origin = req.headers.get('Origin') || '';
+    const cors = {
+      'Access-Control-Allow-Origin': allowed.includes(origin) ? origin : allowed[0],
+      'Access-Control-Allow-Methods': 'GET, OPTIONS',
+      'Vary': 'Origin',
+    };
+    const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
+
+    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+    if (req.method !== 'GET') return reply(405, { error: 'method' });
+    if (!allowed.includes(origin)) return reply(403, { error: 'origin' });
+
+    const q = new URL(req.url).searchParams;
+    const region = String(q.get('region') || '').toLowerCase();
+    const parts = String(q.get('name') || '').trim().toLowerCase().split(/[\s-]+/).filter(Boolean);
+    if (!REGIONS.includes(region) || parts.length !== 2 || !parts.every(p => NAME_PART.test(p))) return reply(400, { error: 'bad-request' });
+    const slug = parts.join('-');
+
+    const key = `${region}/${slug}`;
+    const hit = recent.get(key);
+    if (hit && Date.now() - hit.at < CACHE_MS) return reply(hit.status, hit.body);
+
+    if (!env.BLIZZARD_CLIENT_ID || !env.BLIZZARD_CLIENT_SECRET) return reply(502, { error: 'blizzard', detail: 'not-configured' });
+    let bearer, res;
+    try { bearer = await getToken(env); } catch { return reply(502, { error: 'blizzard', detail: 'token' }); } // wrong ID or secret
+    try {
+      res = await fetch(`https://${region}.api.blizzard.com/profile/wow/character/${encodeURIComponent(slug)}/equipment`
+        + `?namespace=profile-forever-${region}&locale=en_US`, { headers: { Authorization: `Bearer ${bearer}` } });
+    } catch {
+      return reply(502, { error: 'blizzard', detail: 'unreachable' });
+    }
+    let status, body;
+    if (res.status === 404) { status = 404; body = { error: 'not-found' }; }
+    else if (!res.ok) {
+      if (res.status === 401) token = null; // a token Blizzard no longer accepts: get a new one next time
+      return reply(502, { error: 'blizzard', status: res.status });
+    } else {
+      const data = await res.json();
+      status = 200;
+      body = {
+        name: data.character && data.character.name || null,
+        region,
+        items: (data.equipped_items || []).filter(e => e && e.item && e.item.id).map(e => ({
+          slot: e.slot && e.slot.type || null,
+          id: e.item.id,
+          name: e.name || null,
+          enchants: (e.enchantments || []).map(x => x && x.enchantment_id).filter(Boolean),
+        })),
+      };
+    }
+    if (recent.size > 500) recent.clear();
+    recent.set(key, { at: Date.now(), status, body });
+    return reply(status, body);
+  },
+};
+
+async function getToken(env) {
+  if (token && Date.now() < token.until) return token.value;
+  const res = await fetch('https://oauth.battle.net/token', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Basic ' + btoa(`${env.BLIZZARD_CLIENT_ID}:${env.BLIZZARD_CLIENT_SECRET}`),
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: 'grant_type=client_credentials',
+  });
+  if (!res.ok) throw new Error('token ' + res.status);
+  const t = await res.json();
+  token = { value: t.access_token, until: Date.now() + Math.max(60, (t.expires_in || 3600) - 300) * 1000 };
+  return token.value;
+}
