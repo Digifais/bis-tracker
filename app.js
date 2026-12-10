@@ -1552,12 +1552,14 @@
     </section>`;
   }
 
-  // Title suggestions follow the type: raids for a raid, dungeons for a dungeon, both for anything else.
+  // Title suggestions follow the type: raids for a raid, dungeons for a dungeon, nothing for the other types.
   function evPlaces(type) {
-    const raids = RAIDS.map(r => r.name), dungeons = Object.values(INSTANCES).filter(i => i.kind === 'dungeon').map(i => i.name);
-    return (type === 'raid' ? raids : type === 'dungeon' ? dungeons : raids.concat(dungeons)).map(n => `<option value="${esc(n)}">`).join('');
+    const names = type === 'raid' ? RAIDS.map(r => r.name)
+      : type === 'dungeon' ? Object.values(INSTANCES).filter(i => i.kind === 'dungeon').map(i => i.name) : [];
+    return names.map(n => `<option value="${esc(n)}">`).join('');
   }
-  const evHint = type => `e.g. ${type === 'dungeon' ? 'Stratholme' : RAIDS[0].name}`;
+  const EV_HINTS = { raid: RAIDS[0].name, dungeon: 'Stratholme', pvp: 'Battleground night', boss: 'World boss hunt', meeting: 'Officer meeting', other: 'Fishing trip' };
+  const evHint = type => `e.g. ${EV_HINTS[type] || EV_HINTS.other}`;
   function evTypeChanged(f) {
     const list = f.querySelector('datalist'); if (list) list.innerHTML = evPlaces(f.elements.type.value);
     f.elements.title.placeholder = evHint(f.elements.type.value);
