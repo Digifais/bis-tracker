@@ -137,7 +137,7 @@
 
   /* ================= local store ================= */
   function emptyStore() {
-    return { v: 2, active: null, chars: {}, prefs: { raid: { day: 5, time: '20:00' }, updatedAt: 0 }, owner: null, synced: {} };
+    return { v: 2, active: null, chars: {}, prefs: { raid: { day: 5, time: '20:00' }, updatedAt: 0 }, owner: null, synced: {}, bnetChars: null };
   }
   function migrateStore(s) {
     const st = emptyStore();
@@ -148,6 +148,9 @@
     st.prefs = { raid: { day: Number.isInteger(Number(raid.day)) ? Number(raid.day) % 7 : 5, time: /^\d\d:\d\d$/.test(raid.time) ? raid.time : '20:00' }, updatedAt: Number(p.updatedAt) || 0 };
     st.owner = s.owner || null;
     st.synced = obj(s.synced);
+    // { owner, at, list }: the WoW: Forever characters on the Battle.net account, from the last sign-in (list null: not shared)
+    const bc = obj(s.bnetChars);
+    st.bnetChars = typeof bc.owner === 'string' && (bc.list === null || Array.isArray(bc.list)) ? { owner: bc.owner, at: Number(bc.at) || 0, list: bc.list } : null;
     st.active = st.chars[s.active] ? s.active : (Object.keys(st.chars)[0] || null);
     return st;
   }
@@ -191,12 +194,25 @@
   // Back from signing in with Battle.net: the Worker hands over the sign-in token in the address (#bnet=…), or why it
   // failed (#bnet-error=…). It's taken out of the address and history straight away, and the page's own # put back.
   const BNET_BACK = (() => {
-    const m = /^#bnet(-error)?=([\w.-]{1,4000})$/.exec(location.hash);
+    const m = /^#bnet(-error)?=([\w.-]{1,4000})(?:&chars=(-|[\w-]{1,40000}))?$/.exec(location.hash);
     if (!m) return null;
-    let was = '';
-    try { was = sessionStorage.getItem('bnetBack') || ''; sessionStorage.removeItem('bnetBack'); } catch { /* blocked: start on the first tab */ }
+    let was = '', after = '';
+    try {
+      was = sessionStorage.getItem('bnetBack') || ''; after = sessionStorage.getItem('bnetAfter') || '';
+      sessionStorage.removeItem('bnetBack'); sessionStorage.removeItem('bnetAfter');
+    } catch { /* blocked: start on the first tab */ }
     history.replaceState(null, '', location.pathname + location.search + (/^#[\w=./-]{0,200}$/.test(was) ? was : ''));
-    return m[1] ? { error: m[2] } : { token: m[2] };
+    if (m[1]) return { error: m[2] };
+    // the account's WoW: Forever characters: an array, null when Battle.net shared none, undefined when not asked for
+    let chars;
+    if (m[3] === '-') chars = null;
+    else if (m[3]) {
+      try {
+        const list = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(m[3].replace(/-/g, '+').replace(/_/g, '/')), ch => ch.charCodeAt(0))));
+        chars = Array.isArray(list) ? list.slice(0, 60) : null;
+      } catch { chars = null; }
+    }
+    return { token: m[2], chars, after };
   })();
   const [HASH_TAB, HASH_SUB] = location.hash.slice(1).split('/');
   const UI = {
@@ -212,10 +228,13 @@
     gfilter: 'all',
     gwish: false,
     addChar: false,
+    pick: null,          // the Battle.net character being added: { i, busy, guess: { spec, spec2 }, note }
+    hand: false,         // the "add by hand" form is open next to the Battle.net list
     bnet: null,          // Battle.net sync: null or 'busy'
     bnetErr: '',         // why the last sync didn't work, shown under the button
     folds: new Set(),    // open <details data-fold> in the slot panel
   };
+  if (BNET_BACK && BNET_BACK.after === 'addchar') UI.addChar = true; // back from "Find my characters" in Settings
   const jm = location.hash.match(/^#join=([A-Za-z0-9]+)\.([A-Za-z0-9]+)$/);
   if (jm) { UI.join = { gid: jm[1], code: jm[2], name: null }; UI.tab = 'guild'; }
 
@@ -1198,7 +1217,101 @@
     </section>`;
   }
 
-  /* ================= new character form ================= */
+  /* ================= new character: from Battle.net, or by hand ================= */
+  // The WoW: Forever characters on your Battle.net account (from signing in), as this site knows them: class and race
+  // by name (Skyborne by faction too). null: no list for this account yet, or Battle.net shared none.
+  function fromBnet(x) {
+    x = obj(x);
+    const cls = Object.keys(CLASSES).find(k => CLASSES[k].name.toLowerCase() === String(x.c || '').toLowerCase());
+    const rn = String(x.ra || '').toLowerCase();
+    let race = Object.keys(RACES).find(k => RACES[k].name.toLowerCase() === rn);
+    if (!race && rn.includes('skyborne')) race = x.f === 'A' ? 'highorder' : 'windshaper';
+    if (!cls || !race || !RACES[race].classes.includes(cls) || !BNET_PART.test(x.n) || !BNET_PART.test(x.s) || !BNET_REGIONS[x.r]) return null;
+    return { first: x.n, last: x.s, name: `${x.n} ${x.s}`, region: x.r, level: clampInt(x.l, 0, 100), cls, race };
+  }
+  const bnetMine = () => (L.bnetChars && cloud.user && L.bnetChars.owner === cloud.user.uid ? L.bnetChars : null);
+  const bnetList = () => { const m = bnetMine(); return m && Array.isArray(m.list) ? m.list.map(fromBnet).filter(Boolean) : null; };
+
+  function charPicker({ first = false } = {}) {
+    const mine = bnetMine(), list = bnetList();
+    const again = '<button class="linkbtn" data-act="bnetlist">look again</button>';
+    let top;
+    if (!mine) {
+      top = `<p>Get your WoW: Forever characters from Battle.net, with their race, class and spec filled in.</p>
+        <div class="row"><button class="bnetbtn" data-act="bnetlist">Find my characters on Battle.net</button></div>`;
+    } else if (!list) {
+      top = `<p class="bneterr">Battle.net didn't share your characters. When Battle.net asks, allow <b>Your World of Warcraft profile</b>, then ${again}.</p>`;
+    } else if (!list.length) {
+      top = `<p>Battle.net has no WoW: Forever characters on this account. Made one since? Then ${again}.</p>`;
+    } else {
+      const have = new Set(Object.values(L.chars).map(c => `${bnetName(c).toLowerCase()}|${c.region}`));
+      top = `<div class="bpick">${list.map((x, i) => pickRow(x, i, have.has(`${x.name.toLowerCase()}|${x.region}`))).join('')}</div>
+        <p class="fineprint">Your WoW: Forever characters on Battle.net, ${ago(mine.at)}. New one? Then ${again}.</p>`;
+    }
+    const hand = UI.hand || !list || !list.length;
+    return `${top}
+      ${hand ? `<h3 class="sub-h">${list && list.length ? 'Add a character by hand' : 'Or add one by hand'}</h3>${newCharForm({ first })}`
+        : `<p class="fineprint">Not in the list? <button class="linkbtn" data-act="handadd">Add a character by hand</button>${first ? '' : ' · <button class="linkbtn" data-act="cancelnew">Cancel</button>'}</p>`}`;
+  }
+  function pickRow(x, i, added) {
+    const open = !added && UI.pick && UI.pick.i === i;
+    return `<div class="bpchar ${open ? 'open' : ''}">
+      <img src="${ICON('classicon_' + x.cls, 'medium')}" alt="">
+      <div class="bpwho"><b style="color:${classColor(x.cls)}">${esc(x.name)}</b>
+        <span class="muted">Level ${x.level || '?'} ${esc(RACES[x.race].name)} ${esc(CLASSES[x.cls].name)} · ${esc(BNET_REGIONS[x.region])}</span></div>
+      ${added ? '<span class="chip">Added</span>' : open ? '' : `<button class="btn sm" data-act="bnetpick" data-i="${i}">Add</button>`}
+      ${open ? pickForm(x, i) : ''}
+    </div>`;
+  }
+  function pickForm(x, i) {
+    if (UI.pick.busy) return `<p class="muted bpnote">Reading ${esc(x.first)}'s talents from Battle.net…</p>`;
+    const g = UI.pick.guess || {}, spec = g.spec || specsOf(x.cls)[0];
+    return `<form class="addform bpform" data-form="bnetchar" data-keep="bnetchar-${i}">
+      <input type="hidden" name="i" value="${i}"><input type="hidden" name="race" value="${x.race}"><input type="hidden" name="cls" value="${x.cls}">
+      <label>Spec<select name="spec" data-nc="spec">${specOptions(x.cls, spec)}</select></label>
+      <label>Weapons<select name="weapon" data-nc="weapon">${weaponOptions(x.cls, spec)}</select></label>
+      <label>Off spec <span class="muted">(dual spec)</span><select name="spec2" data-nc="spec2"><option value="">None</option>${specOptions(x.cls, g.spec2 || '', spec)}</select></label>
+      ${UI.pick.note ? `<p class="fineprint full">${UI.pick.note}</p>` : ''}
+      <div class="full"><button class="btn" type="submit">Add ${esc(x.first)}</button><button class="btn dark" type="button" data-act="pickcancel">Cancel</button></div>
+    </form>`;
+  }
+  // The spec from the talents: the tree with the most points in the active set; the other set gives the off spec.
+  // Feral Combat counts as cat (bear is one click away).
+  function specFromTalents(cls, talents) {
+    if (!Array.isArray(talents) || !talents.length) return null;
+    const top = g => {
+      const t = ((g && g.trees) || []).filter(t => t && Number(t.points) > 0).sort((a, b) => b.points - a.points)[0];
+      if (!t) return null;
+      let k = String(t.name).toLowerCase().trim().replace(/\s+/g, '-');
+      if (cls === 'druid' && k.startsWith('feral')) k = 'feral-dps';
+      return SPECS[`${cls}-${k}`] ? { spec: k, name: specLabel(cls, k) } : null;
+    };
+    const act = talents.find(g => g && g.active) || talents[0], other = talents.find(g => g !== act);
+    const main = top(act), off = top(other);
+    if (!main) return null;
+    const pts = ((act && act.trees) || []).map(t => Number(t.points) || 0).join(' / ');
+    const spec2 = off && off.spec !== main.spec ? off.spec : '';
+    return { spec: main.spec, spec2, why: `<b>${esc(main.name)}</b> (${esc(pts)})${spec2 ? `, off spec <b>${esc(off.name)}</b>` : ''}` };
+  }
+  // Picking a character: read its talents (they come with its gear) to fill in the spec, then show the form.
+  async function bnetPick(i) {
+    const x = (bnetList() || [])[i];
+    if (!x || !BNET_URL) return;
+    UI.pick = { i, busy: true, guess: null, note: '' };
+    render();
+    let res = null, body = null;
+    try {
+      res = await fetch(`${BNET_URL}?region=${encodeURIComponent(x.region)}&name=${encodeURIComponent(`${x.first}-${x.last}`.toLowerCase())}`);
+      body = res.ok ? await res.json() : null;
+    } catch { res = null; }
+    if (!UI.pick || UI.pick.i !== i) return; // closed meanwhile
+    const guess = specFromTalents(x.cls, body && body.talents);
+    UI.pick = { i, busy: false, guess, note: guess ? `Filled in from your talents: ${guess.why}.`
+      : res && res.status === 404 ? `Battle.net doesn't share ${esc(x.first)}'s talents, so pick the spec yourself. To share them (and sync gear), turn on <b>Community Sites and Apps</b> under <b>Privacy</b> in your Battle.net account settings.`
+      : `Couldn't read ${esc(x.first)}'s talents just now, so pick the spec yourself.` };
+    render();
+  }
+
   function newCharForm({ first = false } = {}) {
     const race = 'undead', cls = RACES[race].classes[0];
     const raceOpts = ['H', 'A'].map(f => `<optgroup label="${FACTIONS[f]}">${Object.entries(RACES).filter(([, r]) => r.faction === f).map(([k, r]) => `<option value="${k}" ${k === race ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</optgroup>`).join('');
@@ -1267,7 +1380,7 @@
       <div class="frame-title">Welcome, adventurer<small>Create your first character</small></div>
       <p>Pick your character and spec to get the Wowhead BiS list for it. You can add more characters later.</p>
       ${invite}
-      ${newCharForm({ first: true })}
+      ${charPicker({ first: true })}
       ${cloud.user ? '<p class="fineprint" style="margin-top:0.875rem">Wrong Battle.net account? <button class="linkbtn" data-act="signout">Sign out</button></p>' : ''}
     </section>`;
   }
@@ -1739,7 +1852,7 @@
         ${R.spec2 && !CLASSES[R.cls].no2h ? `<label>Weapons <select data-bind="weapon2">${weaponOptions(R.cls, R.spec2, R.weapon2)}</select></label>` : ''}
         <span class="fineprint">${R.spec2 ? 'Switch between your specs at the top. Items you tick count for both.' : 'Dual spec? Add your second spec here.'}</span>
       </div>
-      ${UI.addChar ? `<h3 class="sub-h">New character</h3>${newCharForm()}` : '<div class="row" style="margin-top:0.75rem"><button class="btn" data-act="addchar">＋ Add a character</button></div>'}
+      ${UI.addChar ? `<h3 class="sub-h">New character</h3>${charPicker()}` : '<div class="row" style="margin-top:0.75rem"><button class="btn" data-act="addchar">＋ Add a character</button></div>'}
     </section>`;
   }
 
@@ -2012,8 +2125,12 @@
     },
     delchar(b) { deleteChar(b.dataset.id); },
     bnetsync() { bnetSync(); },
-    addchar() { UI.addChar = true; render(); const f = app.querySelector('form[data-form="newchar"] input[name="first"]'); if (f) f.focus(); },
-    cancelnew() { UI.addChar = false; render(); },
+    addchar() { UI.addChar = true; UI.pick = null; UI.hand = false; render(); const f = app.querySelector('form[data-form="newchar"] input[name="first"]'); if (f) f.focus(); },
+    cancelnew() { UI.addChar = false; UI.pick = null; UI.hand = false; render(); },
+    bnetlist() { signIn({ after: UI.addChar ? 'addchar' : '' }); },
+    bnetpick(b) { bnetPick(Number(b.dataset.i)); },
+    pickcancel() { UI.pick = null; render(); },
+    handadd() { UI.hand = true; UI.pick = null; render(); const f = app.querySelector('form[data-form="newchar"] input[name="first"]'); if (f) f.focus(); },
     syncnow() { for (const id of Object.keys(L.chars)) dirty.add(id); profileDirty = true; flush(); },
     signin() { signIn(); },
     signout() { signOutCloud(); },
@@ -2288,6 +2405,22 @@
       });
       return;
     }
+    if (kind === 'bnetchar') {
+      const x = (bnetList() || [])[Number(data.i)];
+      if (!x || !SPECS[`${x.cls}-${data.spec}`]) return;
+      const spec2 = data.spec2 && data.spec2 !== data.spec && SPECS[`${x.cls}-${data.spec2}`] ? data.spec2 : null;
+      const c = newChar({ name: x.name, race: x.race, cls: x.cls, spec: data.spec, weapon: data.weapon, spec2 });
+      c.region = x.region;
+      if (x.level) c.level = x.level;
+      L.chars[c.id] = c;
+      L.active = c.id;
+      UI.addChar = false; UI.pick = null; UI.hand = false; UI.slot = 'head';
+      if (UI.tab !== 'character') { UI.tab = 'character'; history.replaceState(null, '', '#character'); }
+      syncCur();
+      commit({ id: c.id });
+      bnetSync(); // its gear, portrait and level: Battle.net answers from memory, it was just asked for the talents
+      return;
+    }
     if (kind === 'newchar') {
       const name = [data.first, data.last].map(x => String(x || '').trim()).filter(Boolean).join(' ').replace(/\s+/g, ' ').slice(0, NAME_MAX);
       if (!name || !RACES[data.race] || !RACES[data.race].classes.includes(data.cls) || !SPECS[`${data.cls}-${data.spec}`]) return;
@@ -2295,7 +2428,7 @@
       const c = newChar({ name, race: data.race, cls: data.cls, spec: data.spec, weapon: data.weapon, spec2 });
       L.chars[c.id] = c;
       L.active = c.id;
-      UI.addChar = false;
+      UI.addChar = false; UI.pick = null; UI.hand = false;
       UI.slot = 'head';
       if (UI.tab === 'settings') { UI.tab = 'character'; history.replaceState(null, '', '#character'); }
       syncCur();
@@ -2609,7 +2742,7 @@
           continue;
         }
         await fb.fsM.setDoc(charRef(id), {
-          v: 2, name: c.name, race: c.race, faction: FACTIONS[factionOf(c)], cls: c.cls, spec: c.spec, level: 60,
+          v: 2, name: c.name, race: c.race, faction: FACTIONS[factionOf(c)], cls: c.cls, spec: c.spec, level: levelOf(c),
           updatedAt: c.updatedAt, data: JSON.stringify(saveable(c)), savedAt: fb.fsM.serverTimestamp(),
         });
         syncedIds()[id] = true;
@@ -2632,18 +2765,19 @@
   }
 
   // Signing in happens on Battle.net's own page, through the Worker, which sends you back here with a sign-in token.
-  function signIn() {
-    try { sessionStorage.setItem('bnetBack', location.hash); } catch { /* blocked: you come back on the first tab */ }
+  function signIn({ after = '' } = {}) {
+    try { sessionStorage.setItem('bnetBack', location.hash); sessionStorage.setItem('bnetAfter', after); } catch { /* blocked: you come back on the first tab */ }
     setSync('syncing', 'Taking you to Battle.net…');
     if (!cloud.user) render();
     const to = location.origin + location.pathname + location.search;
-    location.href = `${new URL('login', new URL(BNET_URL, location.href)).href}?to=${encodeURIComponent(to)}`;
+    location.href = `${new URL('login', new URL(BNET_URL, location.href)).href}?to=${encodeURIComponent(to)}&chars=1`;
   }
   async function finishBnetSignIn(token) {
     setSync('syncing', 'Signing you in…');
     try {
       const { user } = await fb.authM.signInWithCustomToken(fb.auth, token);
       bnetSigning = false;
+      if (BNET_BACK.chars !== undefined) { L.bnetChars = { owner: user.uid, at: Date.now(), list: BNET_BACK.chars }; persist(); render(); }
       const tag = (await user.getIdTokenResult()).claims.battletag;
       if (typeof tag === 'string' && tag && user.displayName !== tag) {
         await fb.authM.updateProfile(user, { displayName: tag });
