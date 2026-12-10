@@ -134,6 +134,14 @@ const INSTANCES = {
   pvp:      { name: 'PvP rewards', short: 'PvP', kind: 'other', note: 'Honor and battleground reputation rewards.' },
   other:    { name: 'Other sources', short: 'Other', kind: 'other' },
 };
+
+// WoW: Forever raids, suggested as event titles in the guild calendar (size: players). The first three opened on
+// 9 December 2026; add new ones here as they open.
+const RAIDS = [
+  { name: 'Hyjal Summit', size: 20 },
+  { name: 'Barrow Deeps', size: 10 },
+  { name: "Onyxia's Lair", size: 40 },
+];
 const ZONE_INSTANCE = { 1584: 'brd', 2017: 'strat', 2057: 'scholo', 16554: 'blackmaw', 16667: 'shaper' };
 const UBRS_NPCS = [9816, 10264, 10429, 10339, 10430, 10363, 10509, 10899, 16042];
 const DM_WINGS = {

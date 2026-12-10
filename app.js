@@ -1552,6 +1552,22 @@
     </section>`;
   }
 
+  // Title suggestions follow the type: raids for a raid, dungeons for a dungeon, both for anything else.
+  function evPlaces(type) {
+    const raids = RAIDS.map(r => r.name), dungeons = Object.values(INSTANCES).filter(i => i.kind === 'dungeon').map(i => i.name);
+    return (type === 'raid' ? raids : type === 'dungeon' ? dungeons : raids.concat(dungeons)).map(n => `<option value="${esc(n)}">`).join('');
+  }
+  const evHint = type => `e.g. ${type === 'dungeon' ? 'Stratholme' : RAIDS[0].name}`;
+  function evTypeChanged(f) {
+    const list = f.querySelector('datalist'); if (list) list.innerHTML = evPlaces(f.elements.type.value);
+    f.elements.title.placeholder = evHint(f.elements.type.value);
+  }
+  // A raid's title fills in its group size, unless you picked a size yourself
+  function evTitleChanged(f) {
+    const r = RAIDS.find(x => x.name.toLowerCase() === f.elements.title.value.trim().toLowerCase()), s = f.elements.size;
+    if (r && (s.value === '0' || s.dataset.auto) && [...s.options].some(o => o.value === String(r.size))) { s.value = String(r.size); s.dataset.auto = '1'; }
+  }
+
   function renderEventForm() {
     const ed = UI.edit;
     const e = ed.id ? G.events.find(x => x.id === ed.id) : null;
@@ -1565,8 +1581,8 @@
       <div class="frame-title">${e ? 'Edit event' : 'New event'}<small>Times are in your own time zone</small></div>
       <form class="addform evform" data-form="event" data-keep="ev:${ed.n}">
         <label>Type<select name="type">${Object.entries(EV_TYPES).map(([k, t]) => `<option value="${k}" ${v.type === k ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
-        <label>Title<input type="text" name="title" required maxlength="60" list="evPlaces" placeholder="e.g. Molten Core" value="${esc(v.title)}"></label>
-        <datalist id="evPlaces">${Object.values(INSTANCES).filter(i => i.kind === 'dungeon').map(i => `<option value="${esc(i.name)}">`).join('')}</datalist>
+        <label>Title<input type="text" name="title" required maxlength="60" list="evPlaces" placeholder="${esc(evHint(v.type))}" value="${esc(v.title)}"></label>
+        <datalist id="evPlaces">${evPlaces(v.type)}</datalist>
         <label>Date<input type="date" name="date" required value="${esc(v.date)}"></label>
         <label>Start<input type="time" name="time" required value="${esc(v.time)}"></label>
         <label>Length<select name="dur">${durs.map(m => `<option value="${m}" ${v.dur === m ? 'selected' : ''}>${m % 60 ? (m / 60).toFixed(1) : m / 60} hours</option>`).join('')}</select></label>
@@ -1773,6 +1789,7 @@
       if (x && x.focus) { x.focus({ preventScroll: true }); try { if (keepFocus[2] && keepFocus[2][0] != null) x.setSelectionRange(...keepFocus[2]); } catch { /* not a text field */ } }
     }
     for (const f of app.querySelectorAll('form[data-form="custom"]')) drawFind(f);
+    for (const f of app.querySelectorAll('form[data-form="event"]')) evTypeChanged(f);
     const whApi = (window.WH && window.WH.Tooltips) || window.$WowheadPower;
     if (whApi && whApi.refreshLinks) {
       try { whApi.refreshLinks(); } catch { /* ignore */ }
@@ -2060,6 +2077,12 @@
   app.addEventListener('change', e => {
     const t = e.target;
     if (t.dataset.nc) { updateNewCharForm(t.form, t.dataset.nc); return; }
+    if (t.form && t.form.dataset.form === 'event') {
+      if (t.name === 'type') evTypeChanged(t.form);
+      if (t.name === 'title') evTitleChanged(t.form);
+      if (t.name === 'size') delete t.dataset.auto; // your own pick stays
+      return;
+    }
     if (t.dataset.supick) { if (G.officer) guildOp(() => fb.fsM.setDoc(ref('guilds', G.gid, 'signups', t.dataset.supick), { pick: ['confirmed', 'bench'].includes(t.value) ? t.value : '' }, { merge: true })); return; }
     switch (t.dataset.bind) {
       case 'charName': C.name = t.value.trim().replace(/\s+/g, ' ').slice(0, NAME_MAX) || C.name; UI.bnetErr = ''; commit(); break;
@@ -2098,6 +2121,7 @@
   app.addEventListener('input', e => {
     if (e.target.dataset.bind === 'notes') { C.notes = e.target.value; commit({ silent: true }); }
     if (e.target.dataset.ifind != null) { clearPick(e.target.form); drawFind(e.target.form, { typing: true }); }
+    if (e.target.name === 'title' && e.target.form && e.target.form.dataset.form === 'event') evTitleChanged(e.target.form); // picking a suggestion
   });
   app.addEventListener('keydown', e => {
     if (e.key === 'Enter' && e.target.dataset.bind === 'charName') { e.preventDefault(); e.target.blur(); } // a name has no line breaks
