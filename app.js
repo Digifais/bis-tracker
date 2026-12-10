@@ -24,6 +24,13 @@
   const monthOf = ms => { const d = new Date(ms); return { y: d.getFullYear(), m: d.getMonth() }; };
   const evEnd = e => e.start + e.dur * 6e4;
   const clampInt = (v, lo, hi) => Math.min(hi, Math.max(lo, parseInt(v, 10) || 0));
+  // Google's own "G" for the sign-in buttons (the four-colour logo from Google's sign-in button), on a white circle as Google asks
+  const GOOGLE_G = '<span class="g" aria-hidden="true"><svg viewBox="0 0 48 48" width="18" height="18">'
+    + '<path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>'
+    + '<path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>'
+    + '<path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>'
+    + '<path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>'
+    + '</svg></span>';
   const ICON = (name, size = 'large') => `https://wow.zamimg.com/images/wow/icons/${size}/${name}.jpg`;
   const SLOT_BY_KEY = Object.fromEntries(SLOTS.map(s => [s.key, s]));
   const REAL_ICON = (META.currency && META.currency[3469] && META.currency[3469].i) || 'inv_misc_coin_16';
@@ -949,7 +956,7 @@
         ${point('inv_banner_02', 'Your guild', 'See who needs what from each boss, with everyone&#39;s wishlist.')}
       </div>
       <div class="lsignin">
-        <button class="btn gbtn big" data-act="signin"><span class="g">G</span> Sign in with Google</button>
+        <button class="btn gbtn big" data-act="signin">${GOOGLE_G} Sign in with Google</button>
         ${msg}
         <p class="fineprint">You need a Google account. Your characters are saved to it, so they follow you to every computer. Your guild sees your characters and wishlist, never your email address.</p>
       </div>
@@ -1078,7 +1085,7 @@
       return `<section class="frame"><div class="frame-title">Guild<small>Share your wishlist, see who needs what</small></div>
         ${UI.join ? '<p class="invite-note">You opened a guild invite link.</p>' : ''}
         <p>Sign in with Google to create a guild or join one. Your guild only sees your characters, their spec, progress and wishlist, never your email address.</p>
-        <div class="row"><button class="btn gbtn" data-act="signin"><span class="g">G</span> Sign in with Google</button></div></section>`;
+        <div class="row"><button class="btn gbtn" data-act="signin">${GOOGLE_G} Sign in with Google</button></div></section>`;
     }
     if (G.loading) return LOADING_GUILD;
     if (G.removed) {
@@ -2206,7 +2213,7 @@
     }
     return `${cloud.status === 'error' ? `<div class="syncstate error">${esc(cloud.msg)}</div>` : ''}
       <p>Sign in with Google on every computer you play on and your characters follow you. Nothing to copy or paste. Only you can see your progress; your guild sees what you share there.</p>
-      <div class="row"><button class="btn gbtn" data-act="signin"><span class="g">G</span> Sign in with Google</button></div>
+      <div class="row"><button class="btn gbtn" data-act="signin">${GOOGLE_G} Sign in with Google</button></div>
       <p class="fineprint">Google asks which account to use. Pick the same one on every computer.</p>`;
   }
 

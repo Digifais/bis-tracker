@@ -538,10 +538,10 @@ footer.foot a { color: #b8a77e; }
 /* ---------- Google sign-in button ---------- */
 .gbtn { padding: 0.4375rem 1rem; font-size: 0.9375rem; }
 .gbtn .g {
-  display: inline-grid; place-items: center; width: 1.375rem; height: 1.375rem; border-radius: 50%;
-  background: #fff; color: #4285f4; font: 700 0.9375rem/1 Arial, sans-serif; text-shadow: none;
-  box-shadow: 0 0 0 1px #000;
+  display: inline-grid; place-items: center; flex: none; width: 1.5rem; height: 1.5rem; border-radius: 50%;
+  background: #fff; box-shadow: 0 0 0 1px #000;
 }
+.gbtn .g svg { display: block; width: 62.5%; height: 62.5%; }
 
 /* ---------- characters ---------- */
 .namerow { display: flex; align-items: center; gap: 0.625rem; flex-wrap: wrap; }
@@ -611,7 +611,7 @@ footer.foot a { color: #b8a77e; }
 .lsignin .syncstate, .lsignin .muted { margin: 0; }
 .lsignin .fineprint { max-width: 32.5rem; margin: 0.25rem 0 0; }
 .gbtn.big { font-size: 1.125rem; padding: 0.625rem 1.625rem; }
-.gbtn.big .g { width: 1.625rem; height: 1.625rem; font-size: 1.0625rem; }
+.gbtn.big .g { width: 1.875rem; height: 1.875rem; }
 .landing .invite-note { font: 700 1rem 'Alegreya SC', serif; }
 .linkbtn { background: none; border: 0; padding: 0; color: var(--gold); text-decoration: underline; cursor: pointer; font: inherit; }
 @media (max-width: 720px) { .lpoints { grid-template-columns: 1fr; } }
