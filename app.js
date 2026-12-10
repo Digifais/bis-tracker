@@ -1276,15 +1276,15 @@
     </form>`;
   }
   // The spec from the talents: the tree with the most points in the active set; the other set gives the off spec.
-  // Feral Combat counts as cat (bear is one click away).
   function specFromTalents(cls, talents) {
     if (!Array.isArray(talents) || !talents.length) return null;
     const top = g => {
       const t = ((g && g.trees) || []).filter(t => t && Number(t.points) > 0).sort((a, b) => b.points - a.points)[0];
       if (!t) return null;
-      let k = String(t.name).toLowerCase().trim().replace(/\s+/g, '-');
-      if (cls === 'druid' && k.startsWith('feral')) k = 'feral-dps';
-      return SPECS[`${cls}-${k}`] ? { spec: k, name: specLabel(cls, k) } : null;
+      // Blizzard uses the Classic tree names: "Shadow Magic", "Elemental Combat", "Feral Combat" (cat by default)
+      const k = String(t.name).toLowerCase().trim().replace(/\s+/g, '-');
+      const spec = cls === 'druid' && k.startsWith('feral') ? 'feral-dps' : specsOf(cls).find(sp => k === sp || k.startsWith(sp + '-'));
+      return spec && SPECS[`${cls}-${spec}`] ? { spec, name: specLabel(cls, spec) } : null;
     };
     const act = talents.find(g => g && g.active) || talents[0], other = talents.find(g => g !== act);
     const main = top(act), off = top(other);
