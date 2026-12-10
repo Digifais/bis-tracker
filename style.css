@@ -19,7 +19,7 @@
 }
 
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; overflow-y: scroll; } /* always a scroll bar, so short and long pages line up (no sideways jump) */
 body {
   margin: 0;
   min-height: 100vh;
