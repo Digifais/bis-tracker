@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy · BiS Tracker</title>
+  <meta name="theme-color" content="#0b0910">
+  <link rel="icon" type="image/png" sizes="32x32" href="icon-32.png?v=55">
+  <link rel="icon" type="image/png" sizes="64x64" href="icon-64.png?v=55">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;900&family=Alegreya+SC:wght@500;700&family=Alegreya:ital,wght@0,400;0,500;0,700;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css?v=55">
+</head>
+<body>
+  <div class="wrap">
+    <div class="brand"><img src="icon-64.png?v=12" alt="" width="30" height="30"><span>BiS Tracker</span><small>for WoW: Forever</small></div>
+    <section class="frame privacy">
+      <div class="frame-title">Privacy<small>Last changed December 10, 2026</small></div>
+
+      <p>BiS Tracker is a free, fan-made tool for WoW: Forever guilds, run by <a href="https://github.com/Digifais">Digifais</a>. It is not affiliated with or endorsed by Blizzard Entertainment or Wowhead. This page says what the site keeps about you, where, for how long, and how to have it deleted.</p>
+
+      <h3 class="sub-h">What the site keeps</h3>
+      <ul>
+        <li><b>Your Battle.net account.</b> When you sign in, Battle.net tells the site your account number (your account here is named after it) and your BattleTag. The site never sees your Battle.net password: you type it on Battle.net's own site.</li>
+        <li><b>What you enter.</b> Your characters (name, race, class, spec, region), the gear you tick, your wishlist, notes, checklist and raid settings.</li>
+        <li><b>Data from Battle.net.</b> When you sign in, the list of WoW: Forever characters on your account. When you add or sync a character: the gear it wears, its portrait and its level. Its talents are read once to fill in the spec, and not kept.</li>
+        <li><b>In a guild.</b> The name you give yourself in the guild, your characters' name, race, class, spec and progress, what they still need, their wishlist, and your raid sign-ups. Your guild sees these. It doesn't see your BattleTag.</li>
+      </ul>
+
+      <h3 class="sub-h">Where it is kept</h3>
+      <ul>
+        <li><b>Google Firebase</b> (Authentication and Cloud Firestore) holds your account and what you saved, so it follows you to other computers.</li>
+        <li><b>Your browser</b> keeps a copy, so the site also works offline.</li>
+        <li>A small <b>Cloudflare Worker</b> passes the sign-in and character requests between this site and Battle.net. It keeps nothing.</li>
+        <li>The pages load fonts from <b>Google Fonts</b>, item tooltips and icons from <b>Wowhead</b>, and portraits and icons from <b>Battle.net</b>. Like any site you load something from, they see your IP address.</li>
+      </ul>
+
+      <h3 class="sub-h">How long</h3>
+      <ul>
+        <li><b>Data from Battle.net</b> is refreshed when you open the site, and deleted after 30 days at the latest, also when you stop using the site. When Battle.net no longer shares a character (deleted, or its profile hidden), its Battle.net data is deleted at the next refresh.</li>
+        <li><b>Everything else</b> stays until you delete it.</li>
+      </ul>
+
+      <h3 class="sub-h">Deleting your data</h3>
+      <ul>
+        <li><b>Settings → Delete my data</b> deletes your account and everything kept for it, here and in Firebase, including your guild entries. If you lead a guild, the guild is deleted too.</li>
+        <li>You can also delete one character at a time in Settings.</li>
+        <li>Removing BiS Tracker's access in your Battle.net account settings stops new data from Battle.net. To have what's kept deleted as well, use Delete my data, or ask through <a href="https://github.com/Digifais/bis-tracker/issues">the site's GitHub page</a> and it will be deleted.</li>
+      </ul>
+
+      <h3 class="sub-h">What the site doesn't do</h3>
+      <p>No ads, no tracking, no analytics, and your data is never sold or shared beyond what's described above. The site is not meant for children under 13.</p>
+
+      <h3 class="sub-h">Data from Blizzard is shown "as is"</h3>
+      <p>Character data comes from Blizzard Entertainment through the Battle.net API. It is shown as is, with no promise that it is complete, correct or always available. Blizzard is not responsible for this site.</p>
+
+      <h3 class="sub-h">Questions</h3>
+      <p>Ask on <a href="https://github.com/Digifais/bis-tracker/issues">the site's GitHub page</a>. When this page changes, the date at the top changes too.</p>
+
+      <p><a href="./">← Back to BiS Tracker</a></p>
+    </section>
+    <footer class="foot">World of Warcraft, WoW, Battle.net and Blizzard Entertainment are trademarks or registered trademarks of Blizzard Entertainment, Inc. in the U.S. and/or other countries.</footer>
+  </div>
+</body>
+</html>

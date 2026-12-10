@@ -550,6 +550,12 @@ footer.foot a { color: #b8a77e; }
 .bnetbtn:hover { filter: brightness(1.12); box-shadow: 0 0 0 1px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .32), 0 2px 18px rgba(20, 142, 255, .7); }
 .bnetbtn:active { filter: brightness(.95); transform: translateY(1px); }
 .bnetbtn:focus-visible { outline: 2px solid #8fd0ff; outline-offset: 2px; }
+/* Deleting your data: the last step */
+.delask { padding: 0.75rem 0.875rem; border: 1px solid rgba(200, 70, 50, .6); border-radius: 6px; background: rgba(120, 20, 10, .22); }
+.delask p { margin-top: 0; }
+/* The privacy page */
+.privacy ul { padding-left: 1.25rem; }
+.privacy li { margin: 0.375rem 0; }
 /* Characters from Battle.net, to pick from */
 .bpick { display: grid; gap: 0.5rem; margin: 0.75rem 0 0.375rem; }
 .bpchar { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 0.5rem 0.75rem; padding: 0.625rem 0.75rem; border: 1px solid rgba(107, 85, 50, .45); border-radius: 6px; background: rgba(0, 0, 0, .25); }
@@ -561,6 +567,8 @@ footer.foot a { color: #b8a77e; }
 .bnetbtn.signin.big { font-size: 1.125rem; padding: 0.875rem 1.75rem; }
 .bnetbtn:disabled { cursor: default; filter: saturate(.7) brightness(.85); }
 .bnetbtn svg { width: 1.125rem; height: 1.125rem; flex: none; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.bnetbtn svg.bnetlogo { width: 1.25rem; height: 1.25rem; fill: currentColor; stroke: none; }
+.bnetbtn.big svg.bnetlogo { width: 1.5rem; height: 1.5rem; }
 .bnetbtn.busy svg { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (max-width: 720px) { .bnetbtn { flex: 1 1 100%; justify-content: center; } }

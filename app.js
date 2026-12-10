@@ -25,7 +25,11 @@
   const evEnd = e => e.start + e.dur * 6e4;
   const clampInt = (v, lo, hi) => Math.min(hi, Math.max(lo, parseInt(v, 10) || 0));
   // "Sign in with Battle.net", in Battle.net's blue like the gear sync button (no logo: that's Blizzard's)
-  const BNET_SIGNIN = big => `<button class="bnetbtn signin${big ? ' big' : ''}" data-act="signin">Sign in with Battle.net</button>`;
+  // Battle.net's own icon, unchanged (from the Simple Icons set, CC0; the trademark is Blizzard's), on the buttons that go to Battle.net
+  const BNET_LOGO = '<svg class="bnetlogo" viewBox="0 0 24 24" aria-hidden="true"><path d="M18.94 8.296C15.9 6.892 11.534 6 7.426 6.332c.206-1.36.714-2.308 1.548-2.508 1.148-.275 2.4.48 3.594 1.854.782.102 1.71.28 2.355.429C12.747 2.013 9.828-.282 7.607.565c-1.688.644-2.553 2.97-2.448 6.094-2.2.468-3.915 1.3-5.013 2.495-.056.065-.181.227-.137.305.034.058.146-.008.194-.04 1.274-.89 2.904-1.373 5.027-1.676.303 3.333 1.713 7.56 4.055 10.952-1.28.502-2.356.536-2.946-.087-.812-.856-.784-2.318-.19-4.04a26.764 26.764 0 0 1-.807-2.254c-2.459 3.934-2.986 7.61-1.143 9.11 1.402 1.14 3.847.725 6.502-.926 1.505 1.672 3.083 2.74 4.667 3.094.084.015.287.043.332-.034.034-.06-.08-.124-.131-.149-1.408-.657-2.64-1.828-3.964-3.515 2.735-1.929 5.691-5.263 7.457-8.988 1.076.86 1.64 1.773 1.398 2.595-.336 1.131-1.615 1.84-3.403 2.185a27.697 27.697 0 0 1-1.548 1.826c4.634.16 8.08-1.22 8.458-3.565.286-1.786-1.295-3.696-4.053-5.17.696-2.139.832-4.04.346-5.588-.029-.08-.106-.27-.196-.27-.068 0-.067.13-.063.187.135 1.547-.263 3.2-1.062 5.19zm-8.533 9.869c-1.96-3.145-3.09-6.849-3.082-10.594 3.702-.124 7.474.748 10.714 2.627-1.743 3.269-4.385 6.1-7.633 7.966h.001z"/></svg>';
+  // Blizzard's API terms: tell players what signing in keeps, and that the privacy policy covers it
+  const BNET_NOTE = 'Signing in saves your Battle.net account number and BattleTag here, as the <a href="privacy.html">privacy page</a> explains.';
+  const BNET_SIGNIN = big => `<button class="bnetbtn signin${big ? ' big' : ''}" data-act="signin">${BNET_LOGO}Sign in with Battle.net</button>`;
   const ICON = (name, size = 'large') => `https://wow.zamimg.com/images/wow/icons/${size}/${name}.jpg`;
   const AVATAR_URL = /^https:\/\/render\.worldofwarcraft\.com\/[\w./-]{1,200}\.(?:jpe?g|png)$/i; // a portrait from Battle.net
   const ICON_NAME = /^[a-z0-9_-]{1,80}$/; // an icon as the Battle.net sync gives it: a file name, or for WoW: Forever a number
@@ -73,6 +77,11 @@
   // Copies saved by a version of the app from before dual spec (they have no off-spec field at all).
   // Their missing off spec means "didn't know about it", not "removed", so it's taken from a newer copy.
   const preDual = new WeakSet();
+  function parseWorn(w) {
+    const wn = obj(w);
+    return Array.isArray(wn.items) ? { at: Number(wn.at) || 0, items: wn.items.filter(x => x && BNET_SLOT[x.slot] && Number(x.id)).slice(0, BNET_SLOTS.length)
+      .map(x => ({ slot: x.slot, id: Number(x.id), name: String(x.name || '').slice(0, 80), q: Number.isInteger(x.q) ? x.q : null, i: ICON_NAME.test(x.i) ? x.i : '', ench: Number(x.ench) || 0 })) } : null;
+  }
   function migrateChar(s, id) {
     s = obj(s);
     const legacy = !s.cls && ('charName' in s || 'have' in s); // the single Shadow Priest tracker
@@ -101,9 +110,9 @@
       avatar: AVATAR_URL.test(s.avatar) ? s.avatar : null, // the character's portrait from the last Battle.net sync
       level: Number.isInteger(s.level) && s.level > 0 && s.level <= 100 ? s.level : null, // its level then; null: shown as 60
     };
-    const wn = obj(s.worn);
-    if (Array.isArray(wn.items)) c.worn = { at: Number(wn.at) || 0, items: wn.items.filter(x => x && BNET_SLOT[x.slot] && Number(x.id)).slice(0, BNET_SLOTS.length)
-      .map(x => ({ slot: x.slot, id: Number(x.id), name: String(x.name || '').slice(0, 80), q: Number.isInteger(x.q) ? x.q : null, i: ICON_NAME.test(x.i) ? x.i : '', ench: Number(x.ench) || 0 })) };
+    c.worn = parseWorn(s.worn);
+    // when its Battle.net data (worn, avatar, level) was fetched: Blizzard's API terms allow keeping it 30 days at most
+    c.bnetAt = Number(s.bnetAt) || (c.worn ? c.worn.at : 0);
     if (!SPECS[specKey(c)]) c.spec = legacy ? 'shadow' : specsOf(cls)[0];
     if (c.weapon !== '1h' && c.weapon !== '2h') c.weapon = legacy ? '2h' : defaultWeapon(c.cls, c.spec);
     if (CLASSES[cls].no2h) c.weapon = '1h';
@@ -230,18 +239,22 @@
     addChar: false,
     pick: null,          // the Battle.net character being added: { i, busy, guess: { spec, spec2 }, note }
     hand: false,         // the "add by hand" form is open next to the Battle.net list
+    delAsk: false,       // back from Battle.net to delete your data: one more click to do it
+    deleting: false,
     bnet: null,          // Battle.net sync: null or 'busy'
     bnetErr: '',         // why the last sync didn't work, shown under the button
     folds: new Set(),    // open <details data-fold> in the slot panel
   };
   if (BNET_BACK && BNET_BACK.after === 'addchar') UI.addChar = true; // back from "Find my characters" in Settings
+  if (BNET_BACK && BNET_BACK.token && BNET_BACK.after === 'delete') { UI.delAsk = true; UI.tab = 'settings'; } // signed in again to delete your data
   const jm = location.hash.match(/^#join=([A-Za-z0-9]+)\.([A-Za-z0-9]+)$/);
   if (jm) { UI.join = { gid: jm[1], code: jm[2], name: null }; UI.tab = 'guild'; }
 
   // A copy from before dual spec is saved without the off-spec fields, so it keeps reading as "off spec unknown"
   // (and an off spec from another computer can still be put back) until someone picks one here.
   const saveable = c => (preDual.has(c) ? { ...c, spec2: undefined, weapon2: undefined } : c);
-  function persist() { try { localStorage.setItem(LS, JSON.stringify(L, (k, v) => (v && typeof v === 'object' ? saveable(v) : v))); } catch { /* storage full or blocked */ } }
+  let wiping = false; // your data is deleted: nothing may save it again before the page reloads
+  function persist() { if (wiping) return; try { localStorage.setItem(LS, JSON.stringify(L, (k, v) => (v && typeof v === 'object' ? saveable(v) : v))); } catch { /* storage full or blocked */ } }
   function commit({ silent = false, id = L.active } = {}) {
     const c = L.chars[id];
     if (c) c.updatedAt = Date.now();
@@ -653,12 +666,13 @@
     </select>`;
   }
 
-  const BRAND = `<div class="brand"><img src="icon-64.png?v=12" alt="" width="30" height="30"><span>BiS Tracker</span><small>WoW: Forever</small></div>`;
-  // Blizzard's fan site rules ask for their trademark and copyright notices on the site. The gear grades are Wowhead's
+  const BRAND = `<div class="brand"><img src="icon-64.png?v=12" alt="" width="30" height="30"><span>BiS Tracker</span><small>for WoW: Forever</small></div>`;
+  // Blizzard's fan site rules ask for their trademark and copyright notices on the site, and their API terms for Blizzard
+  // to be named as the source of the character data (in the footer), without the site looking endorsed. The gear grades are Wowhead's
   // (ZAM Network, LLC owns Wowhead's content), so they are credited too.
   const FAN_NOTE = '<br><span class="fan">Gear grades from the Wowhead guides © ZAM Network, LLC.<br>'
     + 'Fan-made, not affiliated with or endorsed by Blizzard Entertainment or Wowhead.<br>'
-    + 'World of Warcraft, WoW and Blizzard Entertainment are trademarks or registered trademarks of Blizzard Entertainment, Inc. in the U.S. and/or other countries. '
+    + 'World of Warcraft, WoW, Battle.net and Blizzard Entertainment are trademarks or registered trademarks of Blizzard Entertainment, Inc. in the U.S. and/or other countries. '
     + 'Item names and icons © Blizzard Entertainment, Inc.</span>';
 
   // Main / off spec switch for dual-spec characters; a shortcut to add an off spec otherwise.
@@ -1095,7 +1109,7 @@
     UI.bnet = 'busy'; UI.bnetErr = ''; render();
     let res = null, body = {};
     try {
-      res = await fetch(`${BNET_URL}?region=${encodeURIComponent(region)}&name=${encodeURIComponent(name.toLowerCase().replace(/ /g, '-'))}`);
+      res = await fetch(bnetUrl(region, name));
       body = await res.json().catch(() => ({}));
     } catch { res = null; }
     UI.bnet = null;
@@ -1103,6 +1117,7 @@
     if (!ch) { render(); return; } // deleted while waiting
     if (!res || !res.ok) {
       if (res && res.status === 404) {
+        if (hasBnet(ch)) { dropBnet(ch); persist(); queuePush(); } // gone, or no longer shared: Blizzard's terms say delete what came from it
         UI.bnetErr = `Battle.net can't find <b>${esc(name)}</b> in ${esc(BNET_REGIONS[region])}. Check the name at the top of the page, the region under <a href="#settings" data-act="tab" data-tab="settings">Settings &amp; Sync</a>, and that your profile is shared: in your Battle.net account settings, under <b>Privacy</b>, turn on <b>Community Sites and Apps</b>.`;
         render();
       } else {
@@ -1142,16 +1157,132 @@
       const slot = e.key === 'twohand' || e.key === 'weapon' ? 'mainhand' : e.key; // Blizzard calls any weapon "main hand"
       if (worn.some(x => BNET_SLOT[x.slot] === slot && (x.enchants || []).map(Number).includes(eff))) { ch.enchants[k] = true; ench++; }
     }
-    if (AVATAR_URL.test(body.avatar)) ch.avatar = body.avatar;
-    if (Number.isInteger(body.level) && body.level > 0 && body.level <= 100) ch.level = body.level;
-    ch.worn = { at: Date.now(), items: worn.map(x => ({ slot: x.slot, id: Number(x.id), name: String(x.name || '').slice(0, 80),
-      q: Number.isInteger(x.quality) ? x.quality : null, i: ICON_NAME.test(x.icon) ? x.icon : '', ench: Number((x.enchants || [])[0]) || 0 })) };
+    applyBnet(ch, body);
     commit({ id });
     const done = [];
     if (added.length) done.push(`ticked ${added.slice(0, 3).map(it => `<b class="q${quality(it)}">${esc(it.name)}</b>`).join(', ')}${added.length > 3 ? ` and ${added.length - 3} more` : ''}`);
     if (ench) done.push(`${plural(ench, 'enchant')} done`);
     toast(`Synced from Battle.net: ${done.length ? done.join(', ') + '.' : 'everything you wear was already ticked.'}`
       + (other.length ? ` ${plural(other.length, 'item')} you wear ${other.length === 1 ? "isn't" : "aren't"} on your guide's list.` : ''), (added.length || ench) ? undo : null);
+  }
+
+  /* ---------- Battle.net data: 30 days at most ----------
+     Blizzard's API terms: data from the Battle.net API may be kept 30 days at most, and when a character is gone (or no
+     longer shared) what came from it is deleted. So a character's worn gear, portrait and level carry the time they were
+     fetched (bnetAt). Opening the site refreshes them after a week; past the limit they're deleted. In the cloud they live
+     apart, in users/{uid}/bnet/{charId} with an expireAt, so Firestore's TTL policy deletes them for players who never
+     come back. */
+  const BNET_KEEP = 29 * 864e5;  // a day under the 30: Firestore deletes expired documents within about a day
+  const BNET_STALE = 7 * 864e5;
+  const bnetUrl = (region, name) => `${BNET_URL}?region=${encodeURIComponent(region)}&name=${encodeURIComponent(name.toLowerCase().replace(/ /g, '-'))}`;
+  const hasBnet = c => !!(c && (c.worn || c.avatar || c.level));
+  function dropBnet(c) {
+    c.worn = null; c.avatar = null; c.level = null; c.bnetAt = 0;
+    bnetDirty.add(c.id);
+  }
+  function applyBnet(ch, body) {
+    const worn = (Array.isArray(body.items) ? body.items : []).filter(x => x && BNET_SLOT[x.slot] && Number(x.id));
+    ch.avatar = AVATAR_URL.test(body.avatar) ? body.avatar : null;
+    ch.level = Number.isInteger(body.level) && body.level > 0 && body.level <= 100 ? body.level : null;
+    ch.bnetAt = Date.now();
+    ch.worn = { at: ch.bnetAt, items: worn.map(x => ({ slot: x.slot, id: Number(x.id), name: String(x.name || '').slice(0, 80),
+      q: Number.isInteger(x.quality) ? x.quality : null, i: ICON_NAME.test(x.icon) ? x.icon : '', ench: Number((x.enchants || [])[0]) || 0 })) };
+    bnetDirty.add(ch.id);
+  }
+  // r: a users/{uid}/bnet document's data
+  function setBnetFrom(c, r) {
+    c.worn = parseWorn(r.worn);
+    c.avatar = AVATAR_URL.test(r.avatar) ? r.avatar : null;
+    c.level = Number.isInteger(r.level) && r.level > 0 && r.level <= 100 ? r.level : null;
+    c.bnetAt = Number(r.at) || 0;
+  }
+  // Fetch a character's Battle.net data again, quietly: only what came from Battle.net changes, not your ticks.
+  async function bnetRefresh(id) {
+    const c = L.chars[id];
+    if (!c || !BNET_URL || !bnetNameOk(bnetName(c))) return;
+    let res = null, body = null;
+    try { res = await fetch(bnetUrl(c.region, bnetName(c))); body = res.ok ? await res.json() : null; } catch { res = null; }
+    const ch = L.chars[id];
+    if (!ch) return;
+    if (res && res.ok && body) applyBnet(ch, body);
+    else if (res && res.status === 404) dropBnet(ch);
+    else return; // Battle.net or the connection is down: try again next time (the 30-day limit still holds)
+    persist(); queuePush(); render();
+  }
+  let bnetRefreshed = null; // the account whose characters were refreshed on this visit
+  async function bnetHousekeeping() {
+    const now = Date.now();
+    const expired = Object.values(L.chars).filter(c => hasBnet(c) && !(now - c.bnetAt < BNET_KEEP));
+    expired.forEach(dropBnet);
+    const oldList = L.bnetChars && !(now - L.bnetChars.at < BNET_KEEP);
+    if (oldList) L.bnetChars = null;
+    if (expired.length || oldList) { persist(); queuePush(); render(); }
+    if (cloudReady && !cloud.user) return; // signed out: the characters here aren't shown, so no refresh
+    const who = uid() || '';
+    if (bnetRefreshed === who) return;
+    bnetRefreshed = who;
+    // you're here, so fetch fresh: what's a week old, and what was just deleted for being too old
+    const ids = Object.values(L.chars).filter(c => hasBnet(c) && now - c.bnetAt > BNET_STALE).map(c => c.id).concat(expired.map(c => c.id));
+    for (const id of ids) await bnetRefresh(id);
+  }
+  // Signed in: only once this computer has what the cloud has, so a newer copy from another computer isn't deleted
+  const houseWhenReady = () => { if (!cloud.user || (cloud.charsFresh && cloud.bnetFresh)) bnetHousekeeping(); };
+
+  /* ---------- deleting your data ---------- */
+  const delWhat = () => `That's your characters, ${G.me && G.me.status === 'owner' && G.guild ? `your guild <b>${esc(G.guild.name)}</b> for all its members, ` : G.gid ? 'your entries in your guild, ' : ''}what Battle.net shared, and your sign-in here.`;
+  function dataBox() {
+    if (UI.deleting) return '<p class="muted">Deleting your data…</p>';
+    if (UI.delAsk && cloud.user) {
+      return `<div class="delask"><p><b>Battle.net confirmed it's you.</b> Delete your account and all your data now? ${delWhat()} This can't be undone.</p>
+        <div class="row"><button class="btn" data-act="deldatago">Delete everything</button><button class="btn dark" data-act="deldatano">Keep my data</button></div></div>`;
+    }
+    return `<p>The <a href="privacy.html">privacy page</a> says what the site keeps about you and for how long. Data from Battle.net is refreshed when you open the site, and deleted after 30 days at the latest.</p>
+      <div class="row"><button class="btn dark" data-act="deldata">${cloud.user ? 'Delete my data' : "Delete this browser's data"}</button></div>`;
+  }
+  async function signedInRecently() {
+    try { const t = await fb.auth.currentUser.getIdTokenResult(); return Date.now() - Date.parse(t.authTime) < 4 * 60e3; } catch { return false; }
+  }
+  async function askDelete() {
+    if (!cloud.user) {
+      if (confirm("Delete all characters and settings saved in this browser? This can't be undone.")) wipeLocal('Everything saved in this browser is deleted.');
+      return;
+    }
+    if (G.loading || !cloud.charsLoaded) { toast('Still loading your data. Try again in a moment.'); return; }
+    const recent = await signedInRecently(); // Firebase only deletes an account that signed in a few minutes ago
+    if (!confirm(`Delete your account and all your data? ${delWhat().replace(/<[^>]+>/g, '')} It's deleted for good, here and in the cloud.`
+      + (recent ? '' : "\n\nTo be sure it's you, Battle.net asks you to sign in once more first."))) return;
+    if (recent) deleteEverything(); else signIn({ after: 'delete' });
+  }
+  async function deleteEverything() {
+    if (!cloud.user || UI.deleting) return;
+    if (G.loading || !cloud.charsLoaded) { toast('Still loading your data. Try again in a moment.'); return; }
+    UI.deleting = true; UI.delAsk = false; render();
+    clearTimeout(pushTimer); pushTimer = null; dirty.clear(); bnetDirty.clear(); profileDirty = false;
+    try {
+      if (G.gid) { if (G.me && G.me.status === 'owner') await disbandGuild(); else await leaveGuild(); }
+      stopAll(gsubs); stopAll(gApprovedSubs); stopAll(subs);
+      const ids = new Set([...Object.keys(L.chars), ...Object.keys(syncedIds()), ...Object.keys(cloud.bnetDocs)]);
+      for (const id of ids) { await fb.fsM.deleteDoc(charRef(id)); await fb.fsM.deleteDoc(bnetRef(id)); }
+      await fb.fsM.deleteDoc(profileRef());
+      await fb.authM.deleteUser(fb.auth.currentUser);
+    } catch (e) {
+      if (e && e.code === 'auth/requires-recent-login') {
+        // everything is deleted but the sign-in itself: that takes a fresh sign-in
+        wipeLocal('Your data is deleted. To delete your sign-in too, Battle.net has to confirm it\'s you: click Delete my data once more.');
+        return;
+      }
+      UI.deleting = false;
+      setSync('error', fsErr(e));
+      render();
+      toast(`Couldn't delete everything (${esc((e && (e.code || e.message)) || 'error')}). Reload the page and try again.`);
+      return;
+    }
+    wipeLocal('Your account and all your data are deleted.');
+  }
+  function wipeLocal(note) {
+    try { localStorage.removeItem(LS); sessionStorage.setItem('bisNote', note); } catch { /* blocked */ }
+    wiping = true;
+    location.replace(location.pathname + location.search);
   }
 
   /* ================= raid prep ================= */
@@ -1238,7 +1369,7 @@
     let top;
     if (!mine) {
       top = `<p>Get your WoW: Forever characters from Battle.net, with their race, class and spec filled in.</p>
-        <div class="row"><button class="bnetbtn" data-act="bnetlist">Find my characters on Battle.net</button></div>`;
+        <div class="row"><button class="bnetbtn" data-act="bnetlist">${BNET_LOGO}Find my characters on Battle.net</button></div>`;
     } else if (!list) {
       top = `<p class="bneterr">Battle.net didn't share your characters. When Battle.net asks, allow <b>Your World of Warcraft profile</b>, then ${again}.</p>`;
     } else if (!list.length) {
@@ -1368,7 +1499,7 @@
       <div class="lsignin">
         ${BNET_SIGNIN(true)}
         ${msg}
-        <p class="fineprint">Use the Battle.net account you play WoW with. Your characters are saved to it, so they follow you to every computer. Your guild sees your characters and wishlist, not your BattleTag.</p>
+        <p class="fineprint">Use the Battle.net account you play WoW with. Your characters are saved to it, so they follow you to every computer. Your guild sees your characters and wishlist, not your BattleTag. ${BNET_NOTE}</p>
       </div>
     </section>`;
   }
@@ -1381,7 +1512,8 @@
       <p>Pick your character and spec to get the Wowhead BiS list for it. You can add more characters later.</p>
       ${invite}
       ${charPicker({ first: true })}
-      ${cloud.user ? '<p class="fineprint" style="margin-top:0.875rem">Wrong Battle.net account? <button class="linkbtn" data-act="signout">Sign out</button></p>' : ''}
+      ${UI.delAsk || UI.deleting ? dataBox() : ''}
+      ${cloud.user ? '<p class="fineprint" style="margin-top:0.875rem">Wrong Battle.net account? <button class="linkbtn" data-act="signout">Sign out</button> · <button class="linkbtn" data-act="deldata">Delete my data</button></p>' : ''}
     </section>`;
   }
 
@@ -1495,7 +1627,8 @@
       return `<section class="frame"><div class="frame-title">Guild<small>Share your wishlist, see who needs what</small></div>
         ${UI.join ? '<p class="invite-note">You opened a guild invite link.</p>' : ''}
         <p>Sign in with Battle.net to create a guild or join one. Your guild only sees your characters, their spec, progress and wishlist, not your BattleTag.</p>
-        <div class="row">${BNET_SIGNIN()}</div></section>`;
+        <div class="row">${BNET_SIGNIN()}</div>
+        <p class="fineprint">${BNET_NOTE}</p></section>`;
     }
     if (G.loading) return LOADING_GUILD;
     if (G.removed) {
@@ -1874,6 +2007,10 @@
           <div class="row" style="margin-top:0.5rem"><button class="btn" type="submit">Import</button></div></form>
       </section>
       <section class="frame">
+        <div class="frame-title">Your data<small>What the site keeps, and deleting it</small></div>
+        ${dataBox()}
+      </section>
+      <section class="frame">
         <div class="frame-title">About<small>Where the data comes from</small></div>
         <p>Gear lists from the <a href="${esc((SPECS[specKey(C)] || {}).guide || GUIDES_URL)}" target="_blank" rel="noopener">Wowhead ${esc(specLabel(C.cls, C.spec))} ${esc(CLASSES[C.cls].name)} BiS guide for WoW: Forever</a> (Phase 1) and the other <a href="${GUIDES_URL}" target="_blank" rel="noopener">class guides</a>.</p>
         <p>Always filtered for ${esc(C.name)}: ${esc(FACTIONS[factionOf(C)])} quests and reputations, and ${C.weapon === '2h' ? 'a two-hander (no one-handers or off-hands)' : 'main hand + off hand (no two-handers)'}. Your rules on top of that: ${esc(rulesSummary())}.</p>
@@ -1896,7 +2033,7 @@
     // Forms marked data-keep (the event form, your sign-up) keep what you typed when a guild update re-renders the page.
     const kept = [...app.querySelectorAll('form[data-keep]')].map(f => [f.dataset.keep, [...f.elements].filter(x => x.name && x.type !== 'submit').map(x => [x.name, x.type === 'checkbox' ? x.checked : x.value])]);
     const keepFocus = active && active.form && active.form.dataset.keep ? [active.form.dataset.keep, active.name, (() => { try { return [active.selectionStart, active.selectionEnd]; } catch { return null; } })()] : null;
-    const foot = `<footer class="foot">Data: <a href="${GUIDES_URL}" target="_blank" rel="noopener">Wowhead class guides (WoW: Forever)</a> · Tooltips by Wowhead${FAN_NOTE}</footer>`;
+    const foot = `<footer class="foot">Character data from Blizzard Entertainment, through the Battle.net API · Gear lists from the <a href="${GUIDES_URL}" target="_blank" rel="noopener">Wowhead class guides (WoW: Forever)</a> · Tooltips by Wowhead · <a href="privacy.html">Privacy</a>${FAN_NOTE}</footer>`;
     // Until we know who you are and what you have. Characters saved on this computer by a signed-in account show right away.
     const knownHere = !!(C && L.owner);
     if (cloudReady && ((cloud.loading && !knownHere) || (cloud.user && !cloud.charsLoaded && !C))) {
@@ -1904,12 +2041,12 @@
       return;
     }
     if (cloudReady && !cloud.user && !cloud.loading) {
-      document.title = 'BiS Tracker · WoW: Forever';
+      document.title = 'BiS Tracker';
       app.innerHTML = renderLanding() + foot;
       return;
     }
     if (!C) {
-      document.title = 'BiS Tracker · WoW: Forever';
+      document.title = 'BiS Tracker';
       app.innerHTML = BRAND + renderFirstChar() + foot;
       return;
     }
@@ -1923,13 +2060,13 @@
     else if (UI.tab === 'sim') body = renderSim();
     else if (UI.tab === 'guild') body = renderGuild();
     else body = renderSettings();
-    document.title = `${C.name} · BiS Tracker · WoW: Forever`;
+    document.title = `${C.name} · BiS Tracker`;
     app.innerHTML = `
       ${BRAND}
       ${renderHeader(p)}
       ${renderTabs(p)}
       <main class="frame view${UI.tab === 'sim' ? ' simview' : ''}" role="tabpanel">${body}</main>
-      ${UI.tab === 'sim' ? '' : `<footer class="foot">Data: <a href="${esc((SPECS[specKey(C)] || {}).guide || GUIDES_URL)}" target="_blank" rel="noopener">Wowhead · ${esc(specLabel(C.cls, C.spec))} ${esc(CLASSES[C.cls].name)} BiS (WoW: Forever)</a> · Tooltips by Wowhead${FAN_NOTE}</footer>`}`;
+      ${UI.tab === 'sim' ? '' : `<footer class="foot">Character data from Blizzard Entertainment, through the Battle.net API · Gear list: <a href="${esc((SPECS[specKey(C)] || {}).guide || GUIDES_URL)}" target="_blank" rel="noopener">Wowhead · ${esc(specLabel(C.cls, C.spec))} ${esc(CLASSES[C.cls].name)} BiS (WoW: Forever)</a> · Tooltips by Wowhead · <a href="privacy.html">Privacy</a>${FAN_NOTE}</footer>`}`;
     // the name box grows with the name and wraps a long first + last name onto two lines on phones;
     // browsers without field-sizing get the height set here
     const nameBox = app.querySelector('textarea.charname');
@@ -2134,6 +2271,9 @@
     syncnow() { for (const id of Object.keys(L.chars)) dirty.add(id); profileDirty = true; flush(); },
     signin() { signIn(); },
     signout() { signOutCloud(); },
+    deldata() { askDelete(); },
+    deldatago() { deleteEverything(); },
+    deldatano() { UI.delAsk = false; render(); },
     copyexport() { copyField('exportCode', 'Backup code copied'); },
     reset() {
       if (!confirm(`Reset ALL of ${C.name}'s progress (items, wishlist, runs, checklist, notes)? This cannot be undone.`)) return;
@@ -2411,7 +2551,7 @@
       const spec2 = data.spec2 && data.spec2 !== data.spec && SPECS[`${x.cls}-${data.spec2}`] ? data.spec2 : null;
       const c = newChar({ name: x.name, race: x.race, cls: x.cls, spec: data.spec, weapon: data.weapon, spec2 });
       c.region = x.region;
-      if (x.level) c.level = x.level;
+      if (x.level) { c.level = x.level; c.bnetAt = (L.bnetChars && L.bnetChars.at) || Date.now(); bnetDirty.add(c.id); }
       L.chars[c.id] = c;
       L.active = c.id;
       UI.addChar = false; UI.pick = null; UI.hand = false; UI.slot = 'head';
@@ -2515,19 +2655,21 @@
   const cloudReady = typeof FIREBASE_CONFIG === 'object' && !!FIREBASE_CONFIG && !!FIREBASE_CONFIG.apiKey;
   // charsFresh: your character list came from the cloud itself, not from this browser's copy. Only then is it safe
   // to share all your characters with the guild: one deleted on another computer (or in the database) may still be here.
-  const cloud = { status: 'off', msg: cloudReady ? 'Connecting…' : 'Cloud sync is not set up yet.', at: null, user: null, loading: cloudReady, charsLoaded: false, charsFresh: false };
+  const cloud = { status: 'off', msg: cloudReady ? 'Connecting…' : 'Cloud sync is not set up yet.', at: null, user: null, loading: cloudReady, charsLoaded: false, charsFresh: false,
+    bnetDocs: {}, bnetFresh: false }; // bnetDocs: users/{uid}/bnet as the cloud has it ({ at, worn, avatar, level } per character)
   let fb = null;                 // { auth, db, authM, fsM }
   let subs = [];                 // account listeners
   let gsubs = [];                // guild listeners
   let gApprovedSubs = [];        // listeners only for approved members
   let firstChars = true;
   const dirty = new Set();
+  const bnetDirty = new Set(); // characters whose Battle.net data changed (saved apart from the character)
   let profileDirty = false;
   let pushTimer = null, pushing = false, again = false;
   // Offline: the browser says so, or a save has been waiting for a while. Saves wait and go through once the connection is back.
   const net = { down: navigator.onLine === false };
   const OFFLINE_MSG = 'Offline. Your changes are saved on this computer and upload when the connection is back.';
-  const pendingWork = () => !!(pushing || pushTimer || dirty.size || profileDirty);
+  const pendingWork = () => !!(pushing || pushTimer || dirty.size || bnetDirty.size || profileDirty);
   const deletedIds = new Set(); // characters deleted on purpose on this page (only these are deleted in the cloud)
 
   function syncPillInner() {
@@ -2572,12 +2714,15 @@
     fb = { auth: authM.getAuth(app), db: fsM.getFirestore(app), authM, fsM };
     return fb;
   }
-  // Layout: users/{uid} (prefs, guild) and users/{uid}/characters/{charId}.
+  // Layout: users/{uid} (prefs, guild), users/{uid}/characters/{charId} and users/{uid}/bnet/{charId} (its Battle.net data, expires).
   // Guilds: guilds/{gid} (name, owner), /secret/invite (code), /members/{uid} (name, status), /chars/{uid}_{charId} (shared summary).
   const uid = () => cloud.user && cloud.user.uid;
   const ref = (...p) => fb.fsM.doc(fb.db, ...p);
   const col = (...p) => fb.fsM.collection(fb.db, ...p);
   const charRef = id => ref('users', uid(), 'characters', id);
+  const bnetRef = id => ref('users', uid(), 'bnet', id);
+  // The character as saved in the cloud: without its Battle.net data, which has its own document (and expiry)
+  const cloudChar = c => ({ ...saveable(c), worn: undefined, avatar: undefined, level: undefined, bnetAt: undefined });
   const profileRef = () => ref('users', uid());
   const setProfile = data => fb.fsM.setDoc(profileRef(), { ...data, updatedAt: Date.now() }, { merge: true });
   const syncedIds = () => (L.synced[uid()] = L.synced[uid()] || {});
@@ -2611,10 +2756,13 @@
     cloud.user = user ? { uid: user.uid, name: user.displayName || 'you' } : null;
     cloud.charsLoaded = false;
     cloud.charsFresh = false;
+    cloud.bnetDocs = {};
+    cloud.bnetFresh = false;
     if (!user) {
       if (bnetNote) setSync('error', bnetNote); else setSync('off', 'Not signed in on this computer.');
       bnetNote = null;
       render();
+      bnetHousekeeping();
       return;
     }
     if (L.owner && L.owner !== user.uid) {
@@ -2630,6 +2778,7 @@
     setSync('syncing', 'Loading your characters…');
     subs.push(fb.fsM.onSnapshot(col('users', user.uid, 'characters'), onChars, e => { cloud.charsLoaded = true; setSync('error', fsErr(e)); render(); }));
     subs.push(fb.fsM.onSnapshot(profileRef(), onProfile, e => { G.loading = false; setSync('error', fsErr(e)); }));
+    subs.push(fb.fsM.onSnapshot(col('users', user.uid, 'bnet'), onBnet, e => { cloud.bnetFresh = true; setSync('error', fsErr(e)); houseWhenReady(); }));
     render();
   }
 
@@ -2661,6 +2810,7 @@
         if (c) {
           // saved by a tab still on the version before dual spec: keep the off spec and save it again
           if (keepOffSpec(c, local)) { c.updatedAt = Math.max(Date.now(), rAt + 1); dirty.add(d.id); }
+          takeBnet(c, local);
           L.chars[d.id] = c; changed.add(d.id);
         }
       } else {
@@ -2686,13 +2836,46 @@
     }
     // ...so it leaves the guild roster too
     if (G.approved) for (const id of gone) fb.fsM.deleteDoc(ref('guilds', G.gid, 'chars', `${uid()}_${id}`)).catch(() => {});
-    if (!fromCache && !cloud.charsFresh) { cloud.charsFresh = true; publishWhenReady(); }
+    if (!fromCache && !cloud.charsFresh) { cloud.charsFresh = true; publishWhenReady(); houseWhenReady(); }
     syncCur();
     persist();
     if (dirty.size) queuePush();
     else setSync('ok', first ? 'Characters loaded from the cloud.' : 'Up to date.');
     if (changed.size || removed || first) render();
     if (G.approved) for (const id of changed) publishCard(L.chars[id]).catch(() => {});
+  }
+
+  // A character from the cloud carries no Battle.net data (that has its own documents): keep this computer's, or the cloud's if newer
+  function takeBnet(c, local) {
+    if (hasBnet(c)) { dirty.add(c.id); bnetDirty.add(c.id); } // saved before the split: move it to its own document
+    if (local && (local.bnetAt || 0) > (c.bnetAt || 0)) { c.worn = local.worn; c.avatar = local.avatar; c.level = local.level; c.bnetAt = local.bnetAt; }
+    const r = cloud.bnetDocs[c.id];
+    if (r && r.at > (c.bnetAt || 0)) setBnetFrom(c, r);
+  }
+  function onBnet(snap) {
+    const fromCache = !!(snap.metadata && snap.metadata.fromCache);
+    const seen = new Set();
+    let changed = false;
+    for (const d of snap.docs) {
+      seen.add(d.id);
+      if (d.metadata && d.metadata.hasPendingWrites) continue; // echo of our own save
+      let r;
+      try { r = JSON.parse(d.data().data); r.at = Number(r.at) || 0; } catch { continue; }
+      cloud.bnetDocs[d.id] = r;
+      const c = L.chars[d.id];
+      if (c && r.at > (c.bnetAt || 0)) { setBnetFrom(c, r); changed = true; }
+    }
+    if (!fromCache) {
+      for (const id of Object.keys(cloud.bnetDocs)) {
+        if (seen.has(id)) continue;
+        // deleted elsewhere, or expired: the same data goes here
+        const c = L.chars[id];
+        if (c && hasBnet(c) && c.bnetAt <= cloud.bnetDocs[id].at) { c.worn = null; c.avatar = null; c.level = null; c.bnetAt = 0; changed = true; }
+        delete cloud.bnetDocs[id];
+      }
+    }
+    if (changed) { persist(); render(); }
+    if (!fromCache && !cloud.bnetFresh) { cloud.bnetFresh = true; houseWhenReady(); }
   }
 
   function onProfile(snap) {
@@ -2719,6 +2902,25 @@
     setSync('pending', 'Saving…');
     pushTimer = setTimeout(flush, 800);
   }
+  // Battle.net data: its own document per character, which Firestore deletes at expireAt (a TTL policy on "bnet")
+  async function saveBnet() {
+    const ids = [...bnetDirty];
+    bnetDirty.clear();
+    try {
+      for (const id of ids) {
+        const c = L.chars[id];
+        if (c && hasBnet(c) && c.bnetAt) {
+          if (cloud.bnetDocs[id] && cloud.bnetDocs[id].at === c.bnetAt) continue; // the cloud has it already
+          const r = { at: c.bnetAt, worn: c.worn, avatar: c.avatar, level: c.level };
+          await fb.fsM.setDoc(bnetRef(id), { data: JSON.stringify(r), expireAt: fb.fsM.Timestamp.fromMillis(c.bnetAt + BNET_KEEP) });
+          cloud.bnetDocs[id] = r;
+        } else if (cloud.bnetDocs[id] || !c) {
+          await fb.fsM.deleteDoc(bnetRef(id));
+          delete cloud.bnetDocs[id];
+        }
+      }
+    } catch (e) { ids.forEach(id => bnetDirty.add(id)); throw e; }
+  }
   async function flush() {
     if (!cloud.user || !fb) return;
     clearTimeout(pushTimer); pushTimer = null;
@@ -2736,20 +2938,23 @@
         if (!c) {
           if (!deletedIds.has(id)) continue; // gone from this computer (signed out in another tab), not deleted: keep the cloud copy
           await fb.fsM.deleteDoc(charRef(id));
+          await fb.fsM.deleteDoc(bnetRef(id));
+          delete cloud.bnetDocs[id];
           deletedIds.delete(id);
           delete syncedIds()[id];
           if (G.approved) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'chars', `${uid()}_${id}`)).catch(() => {});
           continue;
         }
         await fb.fsM.setDoc(charRef(id), {
-          v: 2, name: c.name, race: c.race, faction: FACTIONS[factionOf(c)], cls: c.cls, spec: c.spec, level: levelOf(c),
-          updatedAt: c.updatedAt, data: JSON.stringify(saveable(c)), savedAt: fb.fsM.serverTimestamp(),
+          v: 2, name: c.name, race: c.race, faction: FACTIONS[factionOf(c)], cls: c.cls, spec: c.spec,
+          updatedAt: c.updatedAt, data: JSON.stringify(cloudChar(c)), savedAt: fb.fsM.serverTimestamp(),
         });
         syncedIds()[id] = true;
         // the guild copy is secondary: if the guild refuses it (just removed, say), your own save still counts
         if (G.approved) await publishCard(c).catch(() => {});
       }
       if (prefs) await setProfile({ prefs: L.prefs });
+      await saveBnet();
       persist();
       net.down = false; // the cloud answered, so we're connected
       setSync('ok', 'Saved to the cloud.');
@@ -2848,7 +3053,7 @@
     return `${cloud.status === 'error' ? `<div class="syncstate error">${esc(cloud.msg)}</div>` : ''}
       <p>Sign in with Battle.net on every computer you play on and your characters follow you. Nothing to copy or paste. Only you can see your progress; your guild sees what you share there.</p>
       <div class="row">${BNET_SIGNIN()}</div>
-      <p class="fineprint">Battle.net asks you once to allow the BiS Tracker. Use the same Battle.net account on every computer.</p>`;
+      <p class="fineprint">Battle.net asks you once to allow the BiS Tracker. Use the same Battle.net account on every computer. ${BNET_NOTE}</p>`;
   }
 
   /* ---------- guild sync ---------- */
@@ -3083,7 +3288,12 @@
   setInterval(() => checkVersion(document.hidden), 15 * 60e3);
 
   try { localStorage.removeItem(LS_OLD_SYNC); } catch { /* ignore */ }
+  let bootNote = null; // after deleting your data, the page reloads with this
+  try { bootNote = sessionStorage.getItem('bisNote'); sessionStorage.removeItem('bisNote'); } catch { /* blocked */ }
   persist();
   render();
+  if (bootNote) toast(esc(bootNote));
   initCloud();
+  if (!cloudReady) bnetHousekeeping();
+  setInterval(houseWhenReady, 6 * 3600e3); // a tab left open for days
 })();
