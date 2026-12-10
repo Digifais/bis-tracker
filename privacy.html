@@ -32,7 +32,7 @@
       <ul>
         <li><b>Google Firebase</b> (Authentication and Cloud Firestore) holds your account and what you saved, so it follows you to other computers.</li>
         <li><b>Your browser</b> keeps a copy, so the site also works offline.</li>
-        <li>A small <b>Cloudflare Worker</b> passes the sign-in and character requests between this site and Battle.net. It keeps nothing.</li>
+        <li>A small <b>Cloudflare Worker</b> passes the sign-in and character requests between this site and Battle.net, and keeps nothing. Once a day it deletes Battle.net data that is past its 30 days.</li>
         <li>The pages load fonts from <b>Google Fonts</b>, item tooltips and icons from <b>Wowhead</b>, and portraits and icons from <b>Battle.net</b>. Like any site you load something from, they see your IP address.</li>
       </ul>
 

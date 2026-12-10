@@ -18,7 +18,7 @@ service cloud.firestore {
           && request.resource.data.updatedAt is number;
       }
       // A character's data from Battle.net (worn gear, portrait, level). Blizzard's API terms allow keeping it 30 days at
-      // most: expireAt is at most 30 days ahead, and a TTL policy on the "bnet" collection group deletes it then.
+      // most: expireAt is at most 30 days ahead, and the Worker's daily clean-up deletes it then (see below).
       match /bnet/{charId} {
         allow read, delete: if isOwner(uid);
         allow create, update: if isOwner(uid)
@@ -28,6 +28,14 @@ service cloud.firestore {
           && request.resource.data.expireAt is timestamp
           && request.resource.data.expireAt <= request.time + duration.value(30, 'd');
       }
+    }
+
+    // The Worker's daily clean-up (tools/bnet-worker.js) signs in as this account. It may only list the Battle.net data
+    // above (across all users) and delete what is past its expireAt; nothing else in these rules lets it in.
+    function isCleanup() { return signedIn() && request.auth.uid == 'svc-bnet-cleanup' && request.auth.token.cleanup == true; }
+    match /{path=**}/bnet/{charId} {
+      allow list: if isCleanup();
+      allow delete: if isCleanup() && resource.data.expireAt < request.time;
     }
 
     // Guilds. Status of a member: pending (asked to join), member, officer, owner (guild leader).

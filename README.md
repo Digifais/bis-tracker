@@ -24,7 +24,7 @@ Plain HTML/CSS/JS with no build step, hosted on GitHub Pages.
 - `data.js`: races, classes, slots, dungeons and the rules.
 - `gear.js` and `meta.js`: generated. `python3 -I tools/build-gear.py` downloads every spec's guide and the Wowhead tooltips (cached in `.cache/`) and writes both files.
 - `firebase-config.js`: the Firebase web config (public by design). `GUILD_FOUNDERS` lists the accounts that may start a guild (for now only the site owner); keep it the same as `isFounder()` in `firestore.rules`. An account is `bnet-` plus the Battle.net account id; a non-founder sees theirs on the Guild tab.
-- `tools/bnet-worker.js`: the Cloudflare Worker for Battle.net. It signs players in (Battle.net sign-in, then a Firebase custom token for `bnet-<account id>`) and reads a character's gear. Its header lists the settings it needs.
+- `tools/bnet-worker.js`: the Cloudflare Worker for Battle.net. It signs players in (Battle.net sign-in, then a Firebase custom token for `bnet-<account id>`), reads a character's gear, and once a day deletes expired Battle.net data. Its header lists the settings it needs.
 - `firestore.rules`: who may read and write what. Paste it in the Firebase console under Firestore Database → Rules and publish it after every change.
 - `privacy.html`: the privacy policy Blizzard's API terms ask for. Keep it in step when the site starts keeping something new.
 
@@ -34,6 +34,6 @@ Using the Battle.net API comes with [Blizzard's Developer API Terms of Use](http
 
 - The footer names Blizzard as the source of the character data and says the site isn't endorsed by Blizzard. The site's title has no Blizzard trademark in it.
 - `privacy.html` is the privacy policy, linked from every sign-in button.
-- Data from Battle.net (a character's worn gear, portrait and level, and your character list) is kept 30 days at most. The site refreshes it when you open it after a week and deletes it past the limit. In the cloud it sits in `users/{uid}/bnet/{charId}` with an `expireAt`, and a Firestore TTL policy deletes those documents for players who never come back. Set that up once in the Google Cloud console: Firestore → Time-to-live (TTL) → Create policy, collection group `bnet`, timestamp field `expireAt`.
+- Data from Battle.net (a character's worn gear, portrait and level, and your character list) is kept 30 days at most. The site refreshes it when you open it after a week and deletes it past the limit. In the cloud it sits in `users/{uid}/bnet/{charId}` with an `expireAt`, and the Worker deletes those documents once a day for players who never come back (a Cron Trigger on the Worker; it signs in as `svc-bnet-cleanup`, which `firestore.rules` only lets list the `bnet` documents and delete the expired ones). Firestore's own TTL policies would need billing turned on, which this project doesn't have.
 - When Battle.net no longer has a character (or no longer shares it), its Battle.net data is deleted at the next refresh.
 - Settings → Delete my data deletes a player's account and everything kept for it (and the guild, for its leader).

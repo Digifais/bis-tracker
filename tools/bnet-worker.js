@@ -1,12 +1,14 @@
 /* Battle.net for the BiS Tracker: a Cloudflare Worker.
  *
  * The tracker is a static site, so it can't keep a secret. This worker holds the keys and does two things: sign players
- * in with Battle.net, and read the gear a WoW: Forever character is wearing. Paste it into a Worker in the Cloudflare
- * dashboard and set:
+ * in with Battle.net, and read the gear a WoW: Forever character is wearing. Once a day it also deletes Battle.net data
+ * that is past its expiry (see Clean-up below). Paste it into a Worker in the Cloudflare dashboard and set:
  *   BLIZZARD_CLIENT_ID        your client's ID from https://develop.battle.net/access/clients
  *   BLIZZARD_CLIENT_SECRET    that client's secret (add it as a Secret, not as plain text)
  *   FIREBASE_SERVICE_ACCOUNT  the JSON key file of a Google service account in the Firebase project, pasted whole
  *                             (add it as a Secret). It only signs sign-in tokens; the account needs no roles.
+ *   FIREBASE_WEB_API_KEY      the apiKey from the site's firebase-config.js (plain text: it's public by design), for the
+ *                             clean-up's sign-in
  *   ALLOWED_ORIGINS           optional: sites allowed to use it, comma-separated (default https://digifais.github.io)
  * The Blizzard client needs this worker's /callback address as a redirect URL, e.g.
  * https://bis-tracker-bnet.digifais.workers.dev/callback
@@ -27,15 +29,23 @@
  * (e.g. 133152, served at https://render.worldofwarcraft.com/icons/56/133152.jpg); null if Blizzard has none;
  * enchants are the permanent ones only (no weapon oils or other temporary ones).
  * Errors: 400 bad-request, 403 origin, 404 not-found (no such character, or its profile isn't shared), 502 blizzard.
+ *
+ * Clean-up: Blizzard's API terms allow keeping Battle.net data 30 days at most. The site keeps a character's Battle.net
+ * data in users/{uid}/bnet/{charId} with an expireAt (29 days after it was fetched) and deletes it itself when a player
+ * opens the site. For players who don't come back, add a Cron Trigger to this worker (Settings -> Triggers -> Cron
+ * Triggers, e.g. "0 4 * * *": every day at 04:00 UTC). It signs in to Firebase as the account "svc-bnet-cleanup" (claim
+ * cleanup: true), which firestore.rules lets do two things only: list the bnet documents (their expireAt) and delete
+ * the ones past it. It logs { seen, deleted }.
  */
 
 const REGIONS = ['us', 'eu', 'kr', 'tw'];
+const SITE = 'https://digifais.github.io/bis-tracker/';
 const CACHE_MS = 5 * 60 * 1000; // the same character again within 5 minutes is answered from memory
 const NAME_PART = /^[\p{L}]{2,24}$/u;
 const QUALITY = { POOR: 0, COMMON: 1, UNCOMMON: 2, RARE: 3, EPIC: 4, LEGENDARY: 5, ARTIFACT: 6, HEIRLOOM: 7 };
 
 let token = null;        // { value, until } — one token per worker instance, renewed shortly before it expires
-let signer = null;       // { email, key }: the service account that signs sign-in tokens
+let signer = null;       // { email, key, project }: the service account that signs sign-in tokens
 const recent = new Map(); // "region/name" → { at, status, body }
 const icons = new Map();  // item id → icon file name: icons don't change, so each is asked for once per worker instance
 
@@ -111,7 +121,57 @@ export default {
     recent.set(key, { at: Date.now(), status, body });
     return reply(status, body);
   },
+
+  // The Cron Trigger: delete Battle.net data past its expiry
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(cleanup(env).then(
+      r => console.log('bnet clean-up', JSON.stringify(r)),
+      e => console.log('bnet clean-up failed:', String((e && e.message) || e))));
+  },
 };
+
+const CLEANUP_UID = 'svc-bnet-cleanup';
+const PAGE = 300;
+async function cleanup(env) {
+  if (!env.FIREBASE_SERVICE_ACCOUNT || !env.FIREBASE_WEB_API_KEY) throw new Error('not configured: FIREBASE_SERVICE_ACCOUNT and FIREBASE_WEB_API_KEY');
+  // sign in as the clean-up account: a custom token, swapped for an ID token, which Firestore checks against firestore.rules
+  const custom = await customToken(env, CLEANUP_UID, { cleanup: true });
+  const si = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=${encodeURIComponent(env.FIREBASE_WEB_API_KEY)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Referer: SITE }, // the web key may be limited to the site's address
+    body: JSON.stringify({ token: custom, returnSecureToken: true }),
+  });
+  if (!si.ok) throw new Error(`sign-in ${si.status} ${(await si.text()).slice(0, 300)}`);
+  const { idToken } = await si.json();
+  if (!signer.project) throw new Error('no project_id in FIREBASE_SERVICE_ACCOUNT');
+  const auth = { Authorization: `Bearer ${idToken}` };
+  const docs = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(signer.project)}/databases/(default)/documents`;
+  const now = Date.now();
+  let after = null, seen = 0, deleted = 0, failed = 0;
+  for (let n = 0; n < 50; n++) {
+    // every users/{uid}/bnet document, only its expireAt, a page at a time
+    const query = {
+      from: [{ collectionId: 'bnet', allDescendants: true }],
+      select: { fields: [{ fieldPath: 'expireAt' }] },
+      orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+      limit: PAGE,
+      ...(after ? { startAt: { values: [{ referenceValue: after }], before: false } } : {}),
+    };
+    const res = await fetch(`${docs}:runQuery`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ structuredQuery: query }) });
+    if (!res.ok) throw new Error(`list ${res.status} ${(await res.text()).slice(0, 300)}`);
+    const page = (await res.json()).map(x => x && x.document).filter(Boolean);
+    for (const d of page) {
+      seen++;
+      const exp = Date.parse(((d.fields || {}).expireAt || {}).timestampValue || '');
+      if (!(exp < now)) continue;
+      const del = await fetch(`https://firestore.googleapis.com/v1/${d.name}`, { method: 'DELETE', headers: auth });
+      if (del.ok) deleted++; else failed++;
+    }
+    if (page.length < PAGE) break;
+    after = page[page.length - 1].name;
+  }
+  return { seen, deleted, failed };
+}
 
 // An item's icon, from the media link Blizzard puts on each item. The link is only followed to Blizzard's own API,
 // because the token goes with it. Anything that goes wrong gives null: the gear still syncs, just without that icon.
@@ -328,7 +388,7 @@ async function customToken(env, uid, claims) {
     const der = unb64(String(sa.private_key || '').replace(/-----[A-Z ]+-----/g, '').replace(/\s+/g, ''));
     const key = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
     if (!sa.client_email) throw new Error('no client_email');
-    signer = { email: sa.client_email, key };
+    signer = { email: sa.client_email, key, project: sa.project_id || null };
   }
   const now = Math.floor(Date.now() / 1000);
   const head = b64url(enc(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
