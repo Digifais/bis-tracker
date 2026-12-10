@@ -482,7 +482,7 @@
           <div class="txt">${C.isOff ? `Off spec (${esc(specLabel(C.cls, C.spec))})` : 'Pre-raid'} BiS · ${p.done} / ${p.total} slots · ${p.pct}%</div>
         </div>
       </div>
-      ${G.approved ? `<button class="raid" id="raidTimer" data-act="raidopen" title="Open on the guild calendar">${raidTimerHTML()}</button>` : ''}
+      ${G.approved && !G.wait.has('events') ? `<button class="raid" id="raidTimer" data-act="raidopen" title="Open on the guild calendar">${raidTimerHTML()}</button>` : ''}
     </header>`;
   }
 
@@ -710,8 +710,8 @@
     return `
     <section class="parchment">
       <h2>Guild Raid</h2>
-      <div class="countdown ${c ? (c.live ? 'live' : '') : 'none'}" id="bigCountdown">${c ? esc(c.text) : 'No raid planned'}</div>
-      <div class="when">${e ? `${esc(e.title)} · ${esc(fmtDay(e.start))} ${esc(fmtTime(e.start))}${e.signup ? ` · ${mine ? `you: ${esc(myLabel(mine))}` : 'not signed up yet'}` : ''} · <button class="linkbtn" data-act="raidopen">See the event</button>`
+      <div class="countdown ${c ? (c.live ? 'live' : '') : 'none'}" id="bigCountdown">${c ? esc(c.text) : guildPending() ? '…' : 'No raid planned'}</div>
+      <div class="when">${guildPending() ? 'Loading your guild…' : e ? `${esc(e.title)} · ${esc(fmtDay(e.start))} ${esc(fmtTime(e.start))}${e.signup ? ` · ${mine ? `you: ${esc(myLabel(mine))}` : 'not signed up yet'}` : ''} · <button class="linkbtn" data-act="raidopen">See the event</button>`
         : G.approved ? 'Your officers plan raids on the guild calendar. <button class="linkbtn" data-act="raidopen">Open the calendar</button>'
         : 'Join a guild to see your next raid here.'}</div>
       <div class="ready-row">
@@ -825,7 +825,10 @@
   }
 
   /* ================= guild ================= */
-  const G = { gid: null, guild: null, me: null, members: [], cards: [], events: [], signups: [], invite: null, approved: false, officer: false, removed: false, loading: false, publishSoon: false };
+  const G = { gid: null, guild: null, me: null, members: [], cards: [], events: [], signups: [], invite: null, approved: false, officer: false, removed: false, loading: false, publishSoon: false, wait: new Set() };
+  // Still finding out who you are or what your guild has: show "Loading…" rather than a signed-out or empty screen for a moment.
+  const guildPending = () => cloudReady && (cloud.loading || G.loading || (!!G.gid && !G.me && !G.removed) || G.wait.size > 0);
+  const LOADING_GUILD = '<section class="frame"><div class="frame-title">Guild</div><p>Loading your guild…</p></section>';
 
   // Where an item comes from, as that character's own spec guide says it (guides differ, e.g. PvP vs reputation).
   const specSrc = new Map();
@@ -926,13 +929,14 @@
 
   function renderGuild() {
     if (!cloudReady) return `<section class="frame"><div class="frame-title">Guild</div><p>Guild features need cloud sync, which is not set up on this site.</p></section>`;
+    if (!cloud.user && cloud.loading) return LOADING_GUILD;
     if (!cloud.user) {
       return `<section class="frame"><div class="frame-title">Guild<small>Share your wishlist, see who needs what</small></div>
         ${UI.join ? '<p class="invite-note">You opened a guild invite link.</p>' : ''}
         <p>Sign in with Google to create a guild or join one. Your guild only sees your characters, their spec, progress and wishlist, never your email address.</p>
         <div class="row"><button class="btn gbtn" data-act="signin"><span class="g">G</span> Sign in with Google</button></div></section>`;
     }
-    if (G.loading) return `<section class="frame"><div class="frame-title">Guild</div><p>Loading your guild…</p></section>`;
+    if (G.loading) return LOADING_GUILD;
     if (G.removed) {
       return `<section class="frame"><div class="frame-title">Guild</div>
         <p>${G.guild ? `You are no longer in <b>${esc(G.guild.name)}</b>: the request was declined or you were removed.` : 'This guild no longer exists: the guild leader disbanded it.'}</p>
@@ -965,7 +969,7 @@
           <div class="full"><button class="btn" type="submit">Create guild</button></div>
         </form></section>`;
     }
-    if (!G.me) return `<section class="frame"><div class="frame-title">Guild</div><p>Loading your guild…</p></section>`;
+    if (!G.me || G.wait.size) return LOADING_GUILD; // show the guild once its name, members and calendar are in
     if (G.me.status === 'pending') {
       return `<section class="frame"><div class="frame-title">${esc(G.guild ? G.guild.name : 'Guild')}</div>
         <p>Your request to join is waiting for the guild leader or an officer. You'll see the guild here as soon as they approve it.</p>
@@ -2016,9 +2020,10 @@
   function setGuild(gid) {
     if (gid === G.gid && (gid || !G.removed)) return;
     stopAll(gsubs); stopAll(gApprovedSubs);
-    Object.assign(G, { gid, guild: null, me: null, members: [], cards: [], events: [], signups: [], invite: null, approved: false, officer: false, removed: false, publishSoon: false });
+    Object.assign(G, { gid, guild: null, me: null, members: [], cards: [], events: [], signups: [], invite: null, approved: false, officer: false, removed: false, publishSoon: false, wait: new Set() });
     if (!gid || !fb || !cloud.user) return;
-    gsubs.push(fb.fsM.onSnapshot(ref('guilds', gid), s => { G.guild = s.exists() ? s.data() : null; render(); }, () => {}));
+    G.wait.add('guild');
+    gsubs.push(fb.fsM.onSnapshot(ref('guilds', gid), s => { G.wait.delete('guild'); G.guild = s.exists() ? s.data() : null; render(); }, () => { G.wait.delete('guild'); render(); }));
     gsubs.push(fb.fsM.onSnapshot(ref('guilds', gid, 'members', uid()), onMyMember, e => setSync('error', fsErr(e))));
   }
   function onMyMember(snap) {
@@ -2026,7 +2031,7 @@
     const wasOfficer = G.officer;
     if (!snap.exists()) {
       stopAll(gApprovedSubs);
-      Object.assign(G, { me: null, members: [], cards: [], events: [], signups: [], invite: null, approved: false, officer: false, removed: true, publishSoon: false });
+      Object.assign(G, { me: null, members: [], cards: [], events: [], signups: [], invite: null, approved: false, officer: false, removed: true, publishSoon: false, wait: new Set() });
       render();
       return;
     }
@@ -2037,16 +2042,21 @@
     if (G.approved !== wasApproved || G.officer !== wasOfficer) {
       stopAll(gApprovedSubs);
       G.members = []; G.cards = []; G.events = []; G.signups = []; G.invite = null;
+      const LISTS = ['members', 'chars', 'events', 'signups'];
+      LISTS.forEach(k => G.wait.delete(k));
       if (G.approved) {
         const gid = G.gid;
-        gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'members'), s => { G.members = s.docs.map(d => ({ uid: d.id, ...d.data() })); render(); }, () => {}));
+        LISTS.forEach(k => G.wait.add(k));
+        const failed = k => () => { G.wait.delete(k); render(); };
+        gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'members'), s => { G.wait.delete('members'); G.members = s.docs.map(d => ({ uid: d.id, ...d.data() })); render(); }, failed('members')));
         gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'chars'), s => {
+          G.wait.delete('chars');
           G.cards = s.docs.map(d => d.data()).filter(x => x && x.uid);
           if (G.publishSoon) { G.publishSoon = false; publishAll(); } // compare with what the guild already has
           render();
-        }, () => {}));
-        gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'events'), s => { G.events = s.docs.map(d => ({ ...d.data(), id: d.id })).filter(e => typeof e.start === 'number' && typeof e.dur === 'number'); render(); }, () => {}));
-        gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'signups'), s => { G.signups = s.docs.map(d => d.data()).filter(x => x && x.eid && x.uid); render(); }, () => {}));
+        }, failed('chars')));
+        gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'events'), s => { G.wait.delete('events'); G.events = s.docs.map(d => ({ ...d.data(), id: d.id })).filter(e => typeof e.start === 'number' && typeof e.dur === 'number'); render(); }, failed('events')));
+        gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'signups'), s => { G.wait.delete('signups'); G.signups = s.docs.map(d => d.data()).filter(x => x && x.eid && x.uid); render(); }, failed('signups')));
         if (G.officer) gApprovedSubs.push(fb.fsM.onSnapshot(ref('guilds', gid, 'secret', 'invite'), s => { G.invite = s.exists() ? s.data().code : null; render(); }, () => {}));
         if (!wasApproved) G.publishSoon = true;
       }
@@ -2170,7 +2180,7 @@
     const el = document.getElementById('raidTimer');
     if (el) el.innerHTML = raidTimerHTML();
     const big = document.getElementById('bigCountdown');
-    if (big) { const c = countdownParts(); big.textContent = c ? c.text : 'No raid planned'; big.classList.toggle('live', !!(c && c.live)); }
+    if (big) { const c = countdownParts(); big.textContent = c ? c.text : guildPending() ? '…' : 'No raid planned'; big.classList.toggle('live', !!(c && c.live)); }
   }, 1000);
 
   window.addEventListener('pagehide', () => { if (pushTimer) flush(); });
