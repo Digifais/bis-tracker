@@ -535,10 +535,10 @@ footer.foot a { color: #b8a77e; }
 .check.radio { border-radius: 50%; } /* one of several: the goal */
 
 /* Battle.net gear sync, under the character's gear */
-.bnetbar, .bnetform { margin-top: 0.875rem; padding-top: 0.75rem; border-top: 1px solid rgba(107, 85, 50, .3); }
-.bnetbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem 0.75rem; font-size: 0.875rem; }
-.bnetform .fineprint { margin: 0; }
-.bneterr { margin: 0; color: #ffb3a8; font-size: 0.875rem; }
+.bnetbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem 0.75rem; margin-top: 0.875rem; padding-top: 0.75rem; border-top: 1px solid rgba(107, 85, 50, .3); font-size: 0.875rem; }
+.bnetbar .fineprint, .bneterr { flex-basis: 100%; margin: 0; }
+.bneterr { color: #ffb3a8; font-size: 0.875rem; }
+.bneterr a { color: var(--gold); }
 .worn { margin-top: 0.75rem; }
 .worn-title { font: 700 0.9375rem 'Alegreya SC', serif; color: var(--gold); margin-bottom: 0.375rem; }
 .worn-title small { display: block; font: 500 0.75rem 'Alegreya', serif; color: var(--muted); }

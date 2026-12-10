@@ -97,11 +97,9 @@
       showSide: !!s.showSide,
       rules: {},
       goal: GOAL_BY_KEY[s.goal] ? s.goal : 'best',
-      bnet: null, // { name, region, at }: where Battle.net sync finds this character, and when it last did
+      region: BNET_REGIONS[s.region] ? s.region : BNET_REGIONS[obj(s.bnet).region] ? s.bnet.region : 'eu', // Battle.net region, for the gear sync
       worn: null, // { at, items: [{ slot, id, name, q, ench }] }: what the character wore in the game at the last sync
     };
-    const bn = obj(s.bnet);
-    if (bn.name && BNET_REGIONS[bn.region]) c.bnet = { name: String(bn.name).slice(0, NAME_MAX), region: bn.region, at: Number(bn.at) || 0 };
     const wn = obj(s.worn);
     if (Array.isArray(wn.items)) c.worn = { at: Number(wn.at) || 0, items: wn.items.filter(x => x && BNET_SLOT[x.slot] && Number(x.id)).slice(0, BNET_SLOTS.length)
       .map(x => ({ slot: x.slot, id: Number(x.id), name: String(x.name || '').slice(0, 80), q: Number.isInteger(x.q) ? x.q : null, ench: Number(x.ench) || 0 })) };
@@ -201,9 +199,8 @@
     gfilter: 'all',
     gwish: false,
     addChar: false,
-    bnet: null,          // Battle.net sync: null, 'form' (asking name and region) or 'busy'
-    bnetErr: '',
-    bnetTry: null,       // the name and region last typed in the form, kept when Battle.net can't find them
+    bnet: null,          // Battle.net sync: null or 'busy'
+    bnetErr: '',         // why the last sync didn't work, shown under the button
     folds: new Set(),    // open <details data-fold> in the slot panel
   };
   const jm = location.hash.match(/^#join=([A-Za-z0-9]+)\.([A-Za-z0-9]+)$/);
@@ -981,24 +978,17 @@
     const m = Math.round((Date.now() - t) / 60000);
     return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
   }
+  // The character's own name is its name on Battle.net (WoW: Forever names are first + last, without a realm).
+  const bnetName = c => String(c.name || '').trim().replace(/\s+/g, ' ');
+  const bnetNameOk = n => { const p = n.split(' '); return p.length === 2 && p.every(x => BNET_PART.test(x)); };
   function bnetBar() {
     if (!BNET_URL) return '';
-    const c = rawC(), b = c.bnet;
-    if (UI.bnet === 'form') {
-      const t = UI.bnetTry || b || { name: c.name, region: 'eu' };
-      return `<form class="addform bnetform" data-form="bnet">
-        <label>Name in the game<input type="text" name="name" required maxlength="${NAME_MAX}" autocomplete="off" spellcheck="false" value="${esc(t.name)}" placeholder="First and last name"></label>
-        <label>Region<select name="region">${Object.entries(BNET_REGIONS).map(([k, n]) => `<option value="${k}" ${t.region === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-        ${UI.bnetErr ? `<p class="full bneterr" role="alert">${UI.bnetErr}</p>` : ''}
-        <p class="full fineprint">Your profile has to be shared: in your Battle.net account settings, under <b>Privacy</b>, turn on <b>Community Sites and Apps</b>. Sync ticks the gear you wear; items in your bags or bank you still tick yourself.</p>
-        <div class="full"><button class="btn" type="submit">Sync gear</button> <button class="btn dark" type="button" data-act="bnetcancel">Cancel</button></div>
-      </form>`;
-    }
-    const busy = UI.bnet === 'busy';
+    const c = rawC(), w = c.worn, busy = UI.bnet === 'busy';
     return `<div class="bnetbar">
       <button class="btn sm" data-act="bnetsync" ${busy ? 'disabled' : ''}>${busy ? 'Syncing…' : '⟳ Sync gear from Battle.net'}</button>
-      <span class="muted">${b ? `${esc(b.name)} · ${esc(BNET_REGIONS[b.region])}${b.at ? ` · synced ${ago(b.at)}` : ''} · <button class="linkbtn" data-act="bnetedit">Change</button>`
-        : 'Ticks the gear you wear in the game.'}</span>
+      <span class="muted">${esc(bnetName(c))} · <a href="#settings" data-act="tab" data-tab="settings" class="rules-link" title="Change the region under Settings &amp; Sync">${esc(BNET_REGIONS[c.region])}</a>${w && w.at ? ` · synced ${ago(w.at)}` : ''}</span>
+      ${UI.bnetErr ? `<p class="bneterr" role="alert">${UI.bnetErr}</p>`
+        : w ? '' : '<p class="fineprint">Ticks the gear you wear in the game. Your profile has to be shared: in your Battle.net account settings, under <b>Privacy</b>, turn on <b>Community Sites and Apps</b>.</p>'}
     </div>`;
   }
   // Everything the character wore at the last sync, with Wowhead tooltips (enchant included) and how the guide grades it.
@@ -1029,11 +1019,16 @@
     </div>`;
   }
   // Ask the worker what the character wears, and tick it. Sync only adds: it never unticks what you have.
-  async function bnetSync(name, region) {
+  async function bnetSync() {
     const c = rawC();
     if (!c || !BNET_URL || UI.bnet === 'busy') return;
-    const id = c.id;
-    UI.bnet = 'busy'; UI.bnetErr = ''; UI.bnetTry = { name, region }; render();
+    const id = c.id, name = bnetName(c), region = c.region;
+    if (!bnetNameOk(name)) {
+      UI.bnetErr = `Battle.net needs the first and last name, as in the game. <b>${esc(name)}</b> isn't: click the name at the top of the page to change it.`;
+      render();
+      return;
+    }
+    UI.bnet = 'busy'; UI.bnetErr = ''; render();
     let res = null, body = {};
     try {
       res = await fetch(`${BNET_URL}?region=${encodeURIComponent(region)}&name=${encodeURIComponent(name.toLowerCase().replace(/ /g, '-'))}`);
@@ -1044,8 +1039,7 @@
     if (!ch) { render(); return; } // deleted while waiting
     if (!res || !res.ok) {
       if (res && res.status === 404) {
-        UI.bnet = 'form';
-        UI.bnetErr = `Battle.net can't find <b>${esc(name)}</b> in ${esc(BNET_REGIONS[region])}. Check the name and region, and that your profile is shared (see below).`;
+        UI.bnetErr = `Battle.net can't find <b>${esc(name)}</b> in ${esc(BNET_REGIONS[region])}. Check the name at the top of the page, the region under <a href="#settings" data-act="tab" data-tab="settings">Settings &amp; Sync</a>, and that your profile is shared: in your Battle.net account settings, under <b>Privacy</b>, turn on <b>Community Sites and Apps</b>.`;
         render();
       } else {
         render();
@@ -1053,7 +1047,6 @@
       }
       return;
     }
-    UI.bnetTry = null;
     const before = JSON.stringify({ have: ch.have, skip: ch.skip, wish: ch.wish, enchants: ch.enchants });
     const undo = () => { const o = JSON.parse(before); Object.assign(ch, o); commit({ id }); };
     const views = [ch].concat(ch.spec2 ? [asSpec(ch, true)] : []); // the off spec's list counts too: gear is per character
@@ -1085,7 +1078,6 @@
       const slot = e.key === 'twohand' || e.key === 'weapon' ? 'mainhand' : e.key; // Blizzard calls any weapon "main hand"
       if (worn.some(x => BNET_SLOT[x.slot] === slot && (x.enchants || []).map(Number).includes(eff))) { ch.enchants[k] = true; ench++; }
     }
-    ch.bnet = { name, region, at: Date.now() };
     ch.worn = { at: Date.now(), items: worn.map(x => ({ slot: x.slot, id: Number(x.id), name: String(x.name || '').slice(0, 80),
       q: Number.isInteger(x.quality) ? x.quality : null, ench: Number((x.enchants || [])[0]) || 0 })) };
     commit({ id });
@@ -1642,6 +1634,7 @@
         <label>Main spec <select data-bind="spec">${specOptions(R.cls, R.spec)}</select></label>
         ${CLASSES[R.cls].no2h ? '' : `<label>Weapons <select data-bind="weapon">${weaponOptions(R.cls, R.spec, R.weapon)}</select></label>`}
         <label>Race <select data-bind="race">${Object.entries(RACES).filter(([, r]) => r.classes.includes(R.cls)).map(([k, r]) => `<option value="${k}" ${k === R.race ? 'selected' : ''}>${esc(r.name)} (${FACTIONS[r.faction]})</option>`).join('')}</select></label>
+        <label>Region <select data-bind="region" title="Where you play, for the Battle.net gear sync">${Object.entries(BNET_REGIONS).map(([k, n]) => `<option value="${k}" ${k === R.region ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
       </div>
       <div class="row">
         <label>Off spec <select data-bind="spec2"><option value="">None</option>${specOptions(R.cls, R.spec2, R.spec)}</select></label>
@@ -1772,7 +1765,7 @@
     if (!L.chars[id]) return;
     L.active = id; persist(); syncCur();
     UI.slot = 'head';
-    if (UI.bnet === 'form') { UI.bnet = null; UI.bnetErr = ''; UI.bnetTry = null; }
+    UI.bnetErr = '';
     render();
   }
   function deleteChar(id) {
@@ -1919,14 +1912,7 @@
       if (f) { f.scrollIntoView({ block: 'center' }); f.focus(); }
     },
     delchar(b) { deleteChar(b.dataset.id); },
-    bnetsync() {
-      const b = rawC().bnet;
-      if (b) { bnetSync(b.name, b.region); return; }
-      UI.bnet = 'form'; UI.bnetErr = ''; UI.bnetTry = null; render();
-      const f = app.querySelector('form[data-form="bnet"] input[name="name"]'); if (f) f.focus();
-    },
-    bnetedit() { UI.bnet = 'form'; UI.bnetErr = ''; UI.bnetTry = null; render(); const f = app.querySelector('form[data-form="bnet"] input[name="name"]'); if (f) f.select(); },
-    bnetcancel() { UI.bnet = null; UI.bnetErr = ''; UI.bnetTry = null; render(); },
+    bnetsync() { bnetSync(); },
     addchar() { UI.addChar = true; render(); const f = app.querySelector('form[data-form="newchar"] input[name="first"]'); if (f) f.focus(); },
     cancelnew() { UI.addChar = false; render(); },
     syncnow() { for (const id of Object.keys(L.chars)) dirty.add(id); profileDirty = true; flush(); },
@@ -2025,8 +2011,9 @@
     if (t.dataset.nc) { updateNewCharForm(t.form, t.dataset.nc); return; }
     if (t.dataset.supick) { if (G.officer) guildOp(() => fb.fsM.setDoc(ref('guilds', G.gid, 'signups', t.dataset.supick), { pick: ['confirmed', 'bench'].includes(t.value) ? t.value : '' }, { merge: true })); return; }
     switch (t.dataset.bind) {
-      case 'charName': C.name = t.value.trim().replace(/\s+/g, ' ').slice(0, NAME_MAX) || C.name; commit(); break;
+      case 'charName': C.name = t.value.trim().replace(/\s+/g, ' ').slice(0, NAME_MAX) || C.name; UI.bnetErr = ''; commit(); break;
       case 'reals': C.reals = Math.max(0, parseInt(t.value, 10) || 0); commit(); break;
+      case 'region': if (BNET_REGIONS[t.value]) { rawC().region = t.value; UI.bnetErr = ''; commit(); } break;
       case 'activeChar':
         if (t.value === '__new') { UI.tab = 'settings'; UI.addChar = true; history.replaceState(null, '', '#settings'); render(); const f = app.querySelector('form[data-form="newchar"] input[name="first"]'); if (f) f.focus(); }
         else switchChar(t.value);
@@ -2080,17 +2067,6 @@
     if (!kind) return;
     e.preventDefault();
     const data = Object.fromEntries(new FormData(f).entries());
-    if (kind === 'bnet') {
-      const name = String(data.name || '').trim().replace(/\s+/g, ' ');
-      const parts = name.split(' ');
-      if (parts.length !== 2 || !parts.every(x => BNET_PART.test(x))) {
-        UI.bnetErr = 'Use your first and last name as they are in the game, e.g. <b>Lyra Ashgrove</b>.';
-        render();
-        return;
-      }
-      bnetSync(name, BNET_REGIONS[data.region] ? data.region : 'eu');
-      return;
-    }
     if (kind === 'event') {
       if (!G.officer || !UI.edit) return;
       const title = String(data.title || '').trim().slice(0, 60);
