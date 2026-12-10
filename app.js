@@ -711,7 +711,7 @@
     <section class="parchment">
       <h2>Guild Raid</h2>
       <div class="countdown ${c ? (c.live ? 'live' : '') : 'none'}" id="bigCountdown">${c ? esc(c.text) : 'No raid planned'}</div>
-      <div class="when">${e ? `${esc(e.title)} · ${esc(fmtDay(e.start))} ${esc(fmtTime(e.start))}${e.signup ? ` · ${mine ? `you: ${esc(SU_STATUS[mine.status])}` : 'not signed up yet'}` : ''} · <button class="linkbtn" data-act="raidopen">See the event</button>`
+      <div class="when">${e ? `${esc(e.title)} · ${esc(fmtDay(e.start))} ${esc(fmtTime(e.start))}${e.signup ? ` · ${mine ? `you: ${esc(myLabel(mine))}` : 'not signed up yet'}` : ''} · <button class="linkbtn" data-act="raidopen">See the event</button>`
         : G.approved ? 'Your officers plan raids on the guild calendar. <button class="linkbtn" data-act="raidopen">Open the calendar</button>'
         : 'Join a guild to see your next raid here.'}</div>
       <div class="ready-row">
@@ -998,6 +998,7 @@
     const now = Date.now(), soon = now + 14 * 864e5;
     return G.events.filter(e => e.signup && e.start > now && e.start < soon && !mySignup(e.id));
   }
+  const myLabel = m => (m.pick === 'bench' && m.status !== 'no' ? 'Bench' : SU_STATUS[m.status]);
   const evStyle = e => `--ev:${(EV_TYPES[e.type] || EV_TYPES.other).color}`;
   const evType = e => (EV_TYPES[e.type] || EV_TYPES.other).name;
   function myMark(e) {
@@ -1059,7 +1060,7 @@
         return `<button class="evrow" style="${evStyle(e)}" data-act="evopen" data-id="${esc(e.id)}">
           <span class="evdate"><b>${d.getDate()}</b><small>${esc(d.toLocaleDateString('en-GB', { month: 'short' }))}</small></span>
           <span class="evmain"><b>${esc(e.title)}</b><small>${esc(evType(e))} · ${esc(d.toLocaleDateString('en-GB', { weekday: 'short' }))} ${esc(fmtTime(e.start))}${e.start <= Date.now() ? ' · now' : ''}</small></span>
-          ${e.signup ? `<span class="sustat st-${m ? m.status : 'none'}">${m ? esc(SU_STATUS[m.status]) : 'Sign up'}</span>` : '<span></span>'}
+          ${e.signup ? `<span class="sustat st-${m ? (myLabel(m) === 'Bench' ? 'bench' : m.status) : 'none'}">${m ? esc(myLabel(m)) : 'Sign up'}</span>` : '<span></span>'}
         </button>`;
       }).join('') : `<p class="empty-note">${G.officer ? 'Click ＋ on a day, or New event, to plan a raid or anything else.' : 'Your guild leader and officers add raids and other events here.'}</p>`}
     </section>`;
@@ -1069,7 +1070,9 @@
     const all = signupsOf(e.id);
     const mine = all.find(x => x.uid === uid());
     const started = e.start <= Date.now();
-    const going = all.filter(x => x.status === 'yes' || x.status === 'late');
+    // In the raid: coming (or late) and not benched. Benched people get their own list and don't fill the slots.
+    const inRaid = all.filter(x => (x.status === 'yes' || x.status === 'late') && x.pick !== 'bench');
+    const bench = all.filter(x => x.pick === 'bench' && x.status !== 'no');
     const need = { tank: e.tanks, healer: e.healers, dps: 0 };
     const row = x => `<div class="surow">
         <img src="${ICON(specIcon(x.cls, x.spec), 'small')}" alt="">
@@ -1081,15 +1084,15 @@
       </div>`;
     const group = (title, list) => (list.length ? `<h3 class="sub-h">${title} <small>${list.length}</small></h3><div class="sulist">${list.map(row).join('')}</div>` : '');
     const noAnswer = G.members.filter(m => m.status !== 'pending' && !all.some(x => x.uid === m.uid)).map(m => m.name).sort((a, b) => a.localeCompare(b));
-    const picked = { confirmed: going.filter(x => x.pick === 'confirmed').length, bench: all.filter(x => x.pick === 'bench').length };
     // which of your characters (and off specs) can sign up
     const opts = Object.values(L.chars).flatMap(c => [[c, false]].concat(c.spec2 ? [[c, true]] : []));
     const cur = mine ? `${mine.charId}|${mine.spec === (L.chars[mine.charId] || {}).spec2 ? 1 : 0}` : `${rawC().id}|${offOn(rawC()) ? 1 : 0}`;
     const signupBlock = `
       <div class="evcounts">
-        ${['tank', 'healer', 'dps'].map(r => { const n = going.filter(x => x.role === r).length; return `<span class="${need[r] && n >= need[r] ? 'ok' : ''}">${ROLE_NAME[r]} ${n}${need[r] ? `/${need[r]}` : ''}</span>`; }).join('')}
-        <span class="${e.size && going.length >= e.size ? 'ok' : ''}">Coming ${going.length}${e.size ? `/${e.size}` : ''}</span>
-        ${picked.confirmed || picked.bench ? `<span>${picked.confirmed} confirmed${picked.bench ? ` · ${picked.bench} bench` : ''}</span>` : ''}
+        ${['tank', 'healer', 'dps'].map(r => { const n = inRaid.filter(x => x.role === r).length; return `<span class="${need[r] && n >= need[r] ? 'ok' : ''}">${ROLE_NAME[r]} ${n}${need[r] ? `/${need[r]}` : ''}</span>`; }).join('')}
+        <span class="${e.size && inRaid.length >= e.size ? 'ok' : ''}">${e.type === 'raid' ? 'In the raid' : 'Coming'} ${inRaid.length}${e.size ? `/${e.size}` : ''}</span>
+        ${inRaid.some(x => x.pick === 'confirmed') ? `<span>Confirmed ${inRaid.filter(x => x.pick === 'confirmed').length}</span>` : ''}
+        ${bench.length ? `<span>Bench ${bench.length}</span>` : ''}
       </div>
       ${started ? '<p class="fineprint">This event has started, so sign-ups are closed.</p>' : `
       <form class="suform" data-form="signup" data-keep="su:${esc(e.id)}" data-eid="${esc(e.id)}">
@@ -1098,8 +1101,9 @@
         <label>Note<input type="text" name="note" maxlength="80" placeholder="Optional, e.g. 15 minutes late" value="${esc(mine ? mine.note : '')}"></label>
         <div class="subtns">${Object.entries(SU_STATUS).map(([k, l]) => `<button class="btn sm ${mine && mine.status === k ? 'on' : 'dark'}" type="submit" name="status" value="${k}">${l}</button>`).join('')}</div>
       </form>`}
-      ${['tank', 'healer', 'dps'].map(r => group(ROLE_NAME[r], going.filter(x => x.role === r))).join('')}
-      ${group('Maybe', all.filter(x => x.status === 'maybe'))}
+      ${['tank', 'healer', 'dps'].map(r => group(ROLE_NAME[r], inRaid.filter(x => x.role === r))).join('')}
+      ${group('Bench', bench)}
+      ${group('Maybe', all.filter(x => x.status === 'maybe' && x.pick !== 'bench'))}
       ${group("Can't come", all.filter(x => x.status === 'no'))}
       ${noAnswer.length && !started ? `<h3 class="sub-h">No answer yet <small>${noAnswer.length}</small></h3><p class="noans">${noAnswer.map(esc).join(', ')}</p>` : ''}`;
     return `<section class="frame evd" style="${evStyle(e)}">

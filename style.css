@@ -683,6 +683,7 @@ footer.foot .fan { display: inline-block; margin-top: 4px; font-size: 12px; colo
 .me.st-maybe, .sustat.st-maybe { color: var(--gold-2); }
 .me.st-no, .sustat.st-no { color: #ff8b7a; }
 .me.st-none { color: var(--gold); }
+.sustat.st-bench { color: var(--muted); }
 .calkey { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 10px; font: 12px 'Alegreya SC', serif; color: var(--muted); }
 .calkey span::before { content: ''; display: inline-block; width: 9px; height: 9px; margin-right: 5px; border-radius: 2px; background: var(--ev); }
 .evrow { display: grid; grid-template-columns: 42px minmax(0, 1fr) auto; gap: 10px; align-items: center; width: 100%; margin-bottom: 6px; padding: 7px 10px 7px 8px; border: 1px solid rgba(107, 85, 50, .35); border-left: 3px solid var(--ev); border-radius: 5px; background: rgba(0, 0, 0, .25); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
