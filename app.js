@@ -960,7 +960,7 @@
 
   /* ================= battle.net sync ================= */
   // The Battle.net gear sync worker (tools/bnet-worker.js, on Cloudflare). Empty: no sync button.
-  const BNET_URL = '';
+  const BNET_URL = 'https://bis-tracker-bnet.digifais.workers.dev/';
   const BNET_PART = /^\p{L}{2,24}$/u;
   function ago(t) {
     const m = Math.round((Date.now() - t) / 60000);
