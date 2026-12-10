@@ -2030,7 +2030,9 @@
   const FB_VER = '13.4.0';
   const FB_URL = m => `https://www.gstatic.com/firebasejs/${FB_VER}/firebase-${m}.js`;
   const cloudReady = typeof FIREBASE_CONFIG === 'object' && !!FIREBASE_CONFIG && !!FIREBASE_CONFIG.apiKey;
-  const cloud = { status: 'off', msg: cloudReady ? 'Connecting…' : 'Cloud sync is not set up yet.', at: null, user: null, loading: cloudReady, charsLoaded: false };
+  // charsFresh: your character list came from the cloud itself, not from this browser's copy. Only then is it safe
+  // to share all your characters with the guild: one deleted on another computer (or in the database) may still be here.
+  const cloud = { status: 'off', msg: cloudReady ? 'Connecting…' : 'Cloud sync is not set up yet.', at: null, user: null, loading: cloudReady, charsLoaded: false, charsFresh: false };
   let fb = null;                 // { auth, db, authM, fsM }
   let subs = [];                 // account listeners
   let gsubs = [];                // guild listeners
@@ -2112,6 +2114,7 @@
     setGuild(null);
     cloud.user = user ? { uid: user.uid, name: user.displayName || 'you' } : null;
     cloud.charsLoaded = false;
+    cloud.charsFresh = false;
     if (!user) { setSync('off', 'Not signed in on this computer.'); render(); return; }
     if (L.owner && L.owner !== user.uid) {
       // characters this browser synced for another Google account stay with that account
@@ -2173,12 +2176,16 @@
         }
       }
     }
+    const gone = [];
     for (const id of Object.keys(L.chars)) {
       if (seen.has(id) || dirty.has(id) || fromCache) continue;
-      // synced before but gone from the cloud: deleted on another computer
-      if (syncedIds()[id]) { delete L.chars[id]; delete syncedIds()[id]; removed = true; }
+      // synced before but gone from the cloud: deleted on another computer (or in the database)
+      if (syncedIds()[id]) { delete L.chars[id]; delete syncedIds()[id]; removed = true; gone.push(id); }
       else dirty.add(id); // new on this computer: upload
     }
+    // ...so it leaves the guild roster too
+    if (G.approved) for (const id of gone) fb.fsM.deleteDoc(ref('guilds', G.gid, 'chars', `${uid()}_${id}`)).catch(() => {});
+    if (!fromCache && !cloud.charsFresh) { cloud.charsFresh = true; publishWhenReady(); }
     syncCur();
     persist();
     if (dirty.size) queuePush();
@@ -2365,7 +2372,7 @@
         gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'chars'), s => {
           G.wait.delete('chars');
           G.cards = s.docs.map(d => d.data()).filter(x => x && x.uid);
-          if (G.publishSoon) { G.publishSoon = false; publishAll(); } // compare with what the guild already has
+          publishWhenReady(); // compare with what the guild already has
           render();
         }, failed('chars')));
         gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'events'), s => { G.wait.delete('events'); G.events = s.docs.map(d => ({ ...d.data(), id: d.id })).filter(e => typeof e.start === 'number' && typeof e.dur === 'number'); render(); }, failed('events')));
@@ -2404,6 +2411,13 @@
     const old = G.cards.find(x => x.uid === card.uid && x.charId === card.charId);
     if (old && cardKey(old) === cardKey(card)) return; // nothing new for the guild: save a write
     await fb.fsM.setDoc(ref('guilds', G.gid, 'chars', `${uid()}_${c.id}`), card);
+  }
+  // Share all your characters with the guild once both lists are in: what the guild has, and your own from the cloud.
+  // Sharing earlier would put back a character that was deleted elsewhere but is still in this browser.
+  function publishWhenReady() {
+    if (!G.publishSoon || !G.approved || G.wait.has('chars') || !cloud.charsFresh) return;
+    G.publishSoon = false;
+    publishAll();
   }
   async function publishAll() {
     if (!G.approved || !cloud.user) return;
