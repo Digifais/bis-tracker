@@ -6,7 +6,8 @@
  *   BLIZZARD_CLIENT_SECRET  that client's secret (add it as a Secret, not as plain text)
  *   ALLOWED_ORIGINS         optional: sites allowed to use it, comma-separated (default https://digifais.github.io)
  *
- * GET /?region=eu&name=first-last  →  { name, region, items: [{ slot, id, name, quality, icon, enchants: [effect ids] }] }
+ * GET /?region=eu&name=first-last  →  { name, region, avatar, items: [{ slot, id, name, quality, icon, enchants: [effect ids] }] }
+ * avatar is the address of the character's portrait (its head, as Blizzard renders it), or null if Blizzard has none.
  * quality is 0 (poor) to 5 (legendary); icon is the icon as Blizzard names it: a file name (e.g. inv_helmet_29), or for WoW: Forever the icon's number
  * (e.g. 133152, served at https://render.worldofwarcraft.com/icons/56/133152.jpg); null if Blizzard has none;
  * enchants are the permanent ones only (no weapon oils or other temporary ones).
@@ -64,11 +65,12 @@ export default {
     } else {
       const data = await res.json();
       const worn = (data.equipped_items || []).filter(e => e && e.item && e.item.id);
-      const found = await Promise.all(worn.map(e => iconOf(e, region, bearer)));
+      const [found, avatar] = await Promise.all([Promise.all(worn.map(e => iconOf(e, region, bearer))), avatarOf(data, region, slug, bearer)]);
       status = 200;
       body = {
         name: data.character && data.character.name || null,
         region,
+        avatar,
         items: worn.map((e, n) => ({
           slot: e.slot && e.slot.type || null,
           id: e.item.id,
@@ -91,13 +93,11 @@ export default {
 async function iconOf(e, region, bearer) {
   const id = e.item.id;
   if (icons.has(id)) return icons.get(id);
-  let url;
-  try { url = new URL(e.media && e.media.key && e.media.key.href); } catch { return null; }
-  if (url.protocol !== 'https:' || url.hostname !== `${region}.api.blizzard.com` || !url.pathname.startsWith('/data/wow/media/item/')) return null;
+  const url = blizzardUrl(e.media && e.media.key && e.media.key.href, region, '/data/wow/media/item/');
+  if (!url) return null;
   try {
-    const res = await fetch(url.href, { headers: { Authorization: `Bearer ${bearer}` } });
-    if (!res.ok) return null;
-    const data = await res.json();
+    const data = await blizzardJson(url, bearer);
+    if (!data) return null;
     const asset = (data.assets || []).find(a => a && a.key === 'icon');
     const m = asset && /\/([a-z0-9_-]+)\.(?:jpg|png)$/i.exec(String(asset.value || ''));
     if (!m) return null;
@@ -107,6 +107,39 @@ async function iconOf(e, region, bearer) {
   } catch {
     return null;
   }
+}
+
+// Only Blizzard's own API gets the token: anything else, or a path outside the character API, isn't followed.
+function blizzardUrl(href, region, path) {
+  try {
+    const url = new URL(href);
+    return url.protocol === 'https:' && url.hostname === `${region}.api.blizzard.com` && url.pathname.startsWith(path) ? url : null;
+  } catch { return null; }
+}
+async function blizzardJson(url, bearer) {
+  try {
+    const res = await fetch(url.href, { headers: { Authorization: `Bearer ${bearer}` } });
+    return res.ok ? await res.json() : null;
+  } catch { return null; }
+}
+
+// The character's portrait: its character-media page, found next to its equipment page, or else through the link on
+// its profile. Only an image on Blizzard's render server is passed on. Anything that goes wrong gives null.
+async function avatarOf(data, region, slug, bearer) {
+  const base = `https://${region}.api.blizzard.com/profile/wow/character/${encodeURIComponent(slug)}`;
+  let media = await blizzardJson(new URL(`${base}/character-media?namespace=profile-forever-${region}&locale=en_US`), bearer);
+  if (!media) {
+    const profile = blizzardUrl(data.character && data.character.key && data.character.key.href, region, '/profile/wow/character/');
+    const summary = profile && await blizzardJson(profile, bearer);
+    const link = summary && blizzardUrl(summary.media && summary.media.href, region, '/profile/wow/character/');
+    media = link && await blizzardJson(link, bearer);
+  }
+  const assets = media && Array.isArray(media.assets) ? media.assets : [];
+  const pick = (assets.find(a => a && a.key === 'avatar') || {}).value || (media && media.avatar_url) || null; // avatar_url: the older shape
+  try {
+    const url = new URL(pick);
+    return url.protocol === 'https:' && url.hostname === 'render.worldofwarcraft.com' && /\.(jpe?g|png)$/i.test(url.pathname) ? url.href : null;
+  } catch { return null; }
 }
 
 async function getToken(env) {

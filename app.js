@@ -32,6 +32,7 @@
     + '<path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>'
     + '</svg></span>';
   const ICON = (name, size = 'large') => `https://wow.zamimg.com/images/wow/icons/${size}/${name}.jpg`;
+  const AVATAR_URL = /^https:\/\/render\.worldofwarcraft\.com\/[\w./-]{1,200}\.(?:jpe?g|png)$/i; // a portrait from Battle.net
   const ICON_NAME = /^[a-z0-9_-]{1,80}$/; // an icon as the Battle.net sync gives it: a file name, or for WoW: Forever a number
   // Wowhead's image server knows icons by name, Blizzard's by number (the icon's file id), in the same 56px size
   const syncIcon = i => /^\d+$/.test(i) ? `https://render.worldofwarcraft.com/icons/56/${i}.jpg` : ICON(i);
@@ -102,6 +103,7 @@
       goal: GOAL_BY_KEY[s.goal] ? s.goal : 'best',
       region: BNET_REGIONS[s.region] ? s.region : BNET_REGIONS[obj(s.bnet).region] ? s.bnet.region : 'eu', // Battle.net region, for the gear sync
       worn: null, // { at, items: [{ slot, id, name, q, i, ench }] }: what the character wore in the game at the last sync (i: icon)
+      avatar: AVATAR_URL.test(s.avatar) ? s.avatar : null, // the character's portrait from the last Battle.net sync
     };
     const wn = obj(s.worn);
     if (Array.isArray(wn.items)) c.worn = { at: Number(wn.at) || 0, items: wn.items.filter(x => x && BNET_SLOT[x.slot] && Number(x.id)).slice(0, BNET_SLOTS.length)
@@ -645,7 +647,9 @@
   function renderHeader(p) {
     return `
     <header class="topbar frame">
-      <div class="portrait"><img src="${ICON(specIcon(C.cls, C.spec))}" alt=""><span class="lvl">60</span></div>
+      <div class="portrait">${rawC().avatar
+        ? `<img class="face" src="${esc(rawC().avatar)}" data-fallback="${ICON(specIcon(C.cls, C.spec))}" alt=""><img class="specb" src="${ICON(specIcon(C.cls, C.spec), 'small')}" alt="" title="${esc(specLabel(C.cls, C.spec))}">`
+        : `<img src="${ICON(specIcon(C.cls, C.spec))}" alt="">`}<span class="lvl">60</span></div>
       <div class="who">
         <div class="namerow">
           <textarea class="charname" data-bind="charName" rows="1" maxlength="${NAME_MAX}" aria-label="Character name" spellcheck="false" title="Click to rename" style="color:${classColor(C.cls)}">${esc(C.name)}</textarea>
@@ -1112,6 +1116,7 @@
       const slot = e.key === 'twohand' || e.key === 'weapon' ? 'mainhand' : e.key; // Blizzard calls any weapon "main hand"
       if (worn.some(x => BNET_SLOT[x.slot] === slot && (x.enchants || []).map(Number).includes(eff))) { ch.enchants[k] = true; ench++; }
     }
+    if (AVATAR_URL.test(body.avatar)) ch.avatar = body.avatar;
     ch.worn = { at: Date.now(), items: worn.map(x => ({ slot: x.slot, id: Number(x.id), name: String(x.name || '').slice(0, 80),
       q: Number.isInteger(x.quality) ? x.quality : null, i: ICON_NAME.test(x.icon) ? x.icon : '', ench: Number((x.enchants || [])[0]) || 0 })) };
     commit({ id });
@@ -1708,7 +1713,7 @@
         const o = c.spec2 ? asSpec(c, true) : null;
         const pct = o ? `${p.pct}% / ${progress(allSlotInfo(o), o).pct}%` : `${p.pct}%`;
         return `<div class="charrow ${id === L.active ? 'on' : ''}">
-          <img src="${ICON(specIcon(c.cls, c.spec), 'medium')}" alt="">
+          <img src="${c.avatar ? esc(c.avatar) : ICON(specIcon(c.cls, c.spec), 'medium')}" ${c.avatar ? `data-fallback="${ICON(specIcon(c.cls, c.spec), 'medium')}"` : ''} alt="">
           <div><b style="color:${classColor(c.cls)}">${esc(c.name)}</b><br><span class="muted">${charLine(c)} · ${pct} ${esc(goalOf(c).short)}</span></div>
           <span class="mact">${id === L.active ? '<span class="chip">Playing</span>' : `<button class="btn sm" data-act="pick" data-id="${esc(id)}">Switch</button>`}
             <button class="btn dark sm" data-act="delchar" data-id="${esc(id)}">Delete</button></span>
@@ -2116,6 +2121,12 @@
     if (fn) { e.preventDefault(); fn(b, e); }
   });
 
+  app.addEventListener('error', e => {
+    const i = e.target;
+    if (i.tagName !== 'IMG' || !i.dataset.fallback || i.getAttribute('src') === i.dataset.fallback) return;
+    i.src = i.dataset.fallback; i.classList.remove('face');
+    const b = i.parentElement && i.parentElement.querySelector('.specb'); if (b) b.remove();
+  }, true);
   const whProxy = document.createElement('a');
   whProxy.setAttribute('aria-hidden', 'true'); whProxy.tabIndex = -1; whProxy.className = 'whproxy';
   document.body.append(whProxy);
