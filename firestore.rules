@@ -4,6 +4,7 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
     function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+    // Names: character names have a first and a last name, so 40 (the app's NAME_MAX).
     function validName(n, max) { return n is string && n.size() > 0 && n.size() <= max; }
 
     // Your own characters and settings: only you.
@@ -43,7 +44,7 @@ service cloud.firestore {
       }
 
       match /members/{mid} {
-        function memberFields(d) { return validName(d.name, 24) && d.keys().hasOnly(['name', 'status', 'code', 'joinedAt']); }
+        function memberFields(d) { return validName(d.name, 40) && d.keys().hasOnly(['name', 'status', 'code', 'joinedAt']); }
         allow read: if isOwner(mid) || isMember();
         // Join request with the right invite code, or the leader adding themself.
         allow create: if isOwner(mid) && memberFields(request.resource.data) && (
@@ -69,7 +70,7 @@ service cloud.firestore {
         allow create, update: if isMember()
           && request.resource.data.uid == request.auth.uid
           && cid == request.auth.uid + '_' + request.resource.data.charId
-          && validName(request.resource.data.name, 24)
+          && validName(request.resource.data.name, 40)
           && request.resource.data.needs is list && request.resource.data.needs.size() <= 500
           && request.resource.data.wish is list && request.resource.data.wish.size() <= 300;
         allow delete: if (signedIn() && cid.matches(request.auth.uid + '_.*')) || isOfficer();
@@ -95,7 +96,7 @@ service cloud.firestore {
           return d.keys().hasOnly(['eid', 'uid', 'name', 'charId', 'char', 'cls', 'spec', 'role', 'status', 'note', 'pick', 'at'])
             && d.eid is string && sid == d.eid + '_' + d.uid
             && exists(/databases/$(database)/documents/guilds/$(gid)/events/$(d.eid))
-            && validName(d.name, 24) && validName(d.char, 24)
+            && validName(d.name, 40) && validName(d.char, 40)
             && d.status in ['yes', 'late', 'maybe', 'no'] && d.role in ['tank', 'healer', 'dps']
             && d.note is string && d.note.size() <= 80 && d.pick in ['', 'confirmed', 'bench'];
         }

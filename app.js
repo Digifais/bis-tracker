@@ -38,6 +38,8 @@
   const RULE_BY_KEY = Object.fromEntries(RULES.map(r => [r.key, r]));
   const STATUS_LABEL = { owner: 'Guild leader', officer: 'Officer', member: 'Member', pending: 'Waiting for approval' };
 
+  // Character names in WoW: Forever have a first and a last name. firestore.rules allows the same length.
+  const NAME_MAX = 40;
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
   const obj = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
@@ -76,7 +78,7 @@
       v: 2,
       id: String(s.id || id),
       updatedAt: Number(s.updatedAt) || 0,
-      name: String(s.name || s.charName || 'Adventurer').trim().slice(0, 24) || 'Adventurer',
+      name: String(s.name || s.charName || 'Adventurer').trim().slice(0, NAME_MAX) || 'Adventurer',
       race: RACES[s.race] ? s.race : (legacy ? 'undead' : Object.keys(RACES).find(r => RACES[r].classes.includes(cls))),
       cls,
       spec: s.spec,
@@ -621,7 +623,7 @@
       <div class="portrait"><img src="${ICON(specIcon(C.cls, C.spec))}" alt=""><span class="lvl">60</span></div>
       <div class="who">
         <div class="namerow">
-          <input class="charname" data-bind="charName" value="${esc(C.name)}" maxlength="24" aria-label="Character name" spellcheck="false" title="Click to rename" style="color:${classColor(C.cls)}">
+          <textarea class="charname" data-bind="charName" rows="1" maxlength="${NAME_MAX}" aria-label="Character name" spellcheck="false" title="Click to rename" style="color:${classColor(C.cls)}">${esc(C.name)}</textarea>
           ${charSwitcher()}
         </div>
         <div class="sub">Level 60 ${esc(RACES[C.race].name)} <span class="cls" style="color:${classColor(C.cls)}">${esc(CLASSES[C.cls].name)}</span> · ${specSwitch()}</div>
@@ -1005,7 +1007,8 @@
     const race = 'undead', cls = RACES[race].classes[0];
     const raceOpts = ['H', 'A'].map(f => `<optgroup label="${FACTIONS[f]}">${Object.entries(RACES).filter(([, r]) => r.faction === f).map(([k, r]) => `<option value="${k}" ${k === race ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</optgroup>`).join('');
     return `<form class="addform newchar" data-form="newchar">
-      <label class="full">Character name<input type="text" name="name" required maxlength="24" placeholder="e.g. Raimo" ${first ? 'autofocus' : ''}></label>
+      <label>First name<input type="text" name="first" required maxlength="16" autocomplete="off" spellcheck="false" placeholder="e.g. Raimo" ${first ? 'autofocus' : ''}></label>
+      <label>Last name<input type="text" name="last" required maxlength="16" autocomplete="off" spellcheck="false" placeholder="As in the game"></label>
       <label>Race<select name="race" data-nc="race">${raceOpts}</select></label>
       <label>Class<select name="cls" data-nc="cls">${classOptions(race, cls)}</select></label>
       <label>Spec<select name="spec" data-nc="spec">${specOptions(cls)}</select></label>
@@ -1165,7 +1168,7 @@
         return `<div class="member">
           <div class="mhead"><b>${esc(m.name)}</b> <span class="chip ${m.status === 'member' ? '' : 'rare'}">${esc(STATUS_LABEL[m.status] || m.status)}</span>${m.uid === me ? ' <span class="chip">You</span>' : ''}</div>
           ${cards.length ? cards.map(card => `<div class="mchar"><img src="${ICON(specIcon(card.cls, card.spec), 'small')}" alt="">
-            <span style="color:${classColor(card.cls)}">${esc(card.name)}</span> <span class="muted">${esc(specLabel(card.cls, card.spec))} ${esc((CLASSES[card.cls] || {}).name || '')} · ${esc((RACES[card.race] || {}).name || '')}</span>
+            <span class="mname" style="color:${classColor(card.cls)}">${esc(card.name)}</span> <span class="muted">${esc(specLabel(card.cls, card.spec))} ${esc((CLASSES[card.cls] || {}).name || '')} · ${esc((RACES[card.race] || {}).name || '')}</span>
             <span class="xp mini" title="Pre-raid BiS"><span class="fill" style="width:${Number(card.pct) || 0}%"></span><span class="txt">${Number(card.pct) || 0}%</span></span></div>
             ${card.spec2 && SPECS[`${card.cls}-${card.spec2}`] ? `<div class="mchar off"><img src="${ICON(specIcon(card.cls, card.spec2), 'small')}" alt="">
               <span class="muted">Off spec: ${esc(specLabel(card.cls, card.spec2))}</span>
@@ -1200,7 +1203,7 @@
       return `<section class="frame"><div class="frame-title">Guild invite<small>Join a guild</small></div>
         <p>You're invited to join <b>${esc(UI.join.name || '…')}</b>. The guild leader or an officer approves your request.</p>
         <form class="addform" data-form="gjoin">
-          <label class="full">Your name in the guild<input type="text" name="name" required maxlength="24" value="${esc(C ? C.name : '')}"></label>
+          <label class="full">Your name in the guild<input type="text" name="name" required maxlength="${NAME_MAX}" value="${esc(C ? C.name : '')}"></label>
           <div class="full"><button class="btn" type="submit">Ask to join</button><button class="btn dark" type="button" data-act="gjoincancel">Not now</button></div>
         </form></section>`;
     }
@@ -1214,7 +1217,7 @@
         <p>Got an invite link from your guild? Just open it. Or start a guild here and send your members the invite link.</p>
         <form class="addform" data-form="gcreate">
           <label class="full">Guild name<input type="text" name="name" required maxlength="40" placeholder="e.g. Forever Shadows"></label>
-          <label class="full">Your name in the guild<input type="text" name="me" required maxlength="24" value="${esc(C ? C.name : '')}"></label>
+          <label class="full">Your name in the guild<input type="text" name="me" required maxlength="${NAME_MAX}" value="${esc(C ? C.name : '')}"></label>
           <div class="full"><button class="btn" type="submit">Create guild</button></div>
         </form></section>`;
     }
@@ -1551,6 +1554,14 @@
       ${renderTabs(p)}
       <main class="frame view${UI.tab === 'sim' ? ' simview' : ''}" role="tabpanel">${body}</main>
       ${UI.tab === 'sim' ? '' : `<footer class="foot">Data: <a href="${esc((SPECS[specKey(C)] || {}).guide || GUIDES_URL)}" target="_blank" rel="noopener">Wowhead · ${esc(specLabel(C.cls, C.spec))} ${esc(CLASSES[C.cls].name)} BiS (WoW: Forever)</a> · Tooltips by Wowhead${FAN_NOTE}</footer>`}`;
+    // the name box grows with the name and wraps a long first + last name onto two lines on phones;
+    // browsers without field-sizing get the height set here
+    const nameBox = app.querySelector('textarea.charname');
+    if (nameBox && !CSS.supports('field-sizing', 'content')) {
+      const fit = () => { nameBox.style.height = 'auto'; nameBox.style.height = nameBox.scrollHeight + 'px'; };
+      fit();
+      nameBox.addEventListener('input', fit);
+    }
     if (keepBind) {
       const el = app.querySelector(`[data-bind="${keepBind}"]`);
       if (el) el.focus();
@@ -1727,7 +1738,7 @@
       if (f) { f.scrollIntoView({ block: 'center' }); f.focus(); }
     },
     delchar(b) { deleteChar(b.dataset.id); },
-    addchar() { UI.addChar = true; render(); const f = app.querySelector('form[data-form="newchar"] input[name="name"]'); if (f) f.focus(); },
+    addchar() { UI.addChar = true; render(); const f = app.querySelector('form[data-form="newchar"] input[name="first"]'); if (f) f.focus(); },
     cancelnew() { UI.addChar = false; render(); },
     syncnow() { for (const id of Object.keys(L.chars)) dirty.add(id); profileDirty = true; flush(); },
     signin() { signIn(); },
@@ -1825,10 +1836,10 @@
     if (t.dataset.nc) { updateNewCharForm(t.form, t.dataset.nc); return; }
     if (t.dataset.supick) { if (G.officer) guildOp(() => fb.fsM.setDoc(ref('guilds', G.gid, 'signups', t.dataset.supick), { pick: ['confirmed', 'bench'].includes(t.value) ? t.value : '' }, { merge: true })); return; }
     switch (t.dataset.bind) {
-      case 'charName': C.name = t.value.trim().slice(0, 24) || C.name; commit(); break;
+      case 'charName': C.name = t.value.trim().replace(/\s+/g, ' ').slice(0, NAME_MAX) || C.name; commit(); break;
       case 'reals': C.reals = Math.max(0, parseInt(t.value, 10) || 0); commit(); break;
       case 'activeChar':
-        if (t.value === '__new') { UI.tab = 'settings'; UI.addChar = true; history.replaceState(null, '', '#settings'); render(); const f = app.querySelector('form[data-form="newchar"] input[name="name"]'); if (f) f.focus(); }
+        if (t.value === '__new') { UI.tab = 'settings'; UI.addChar = true; history.replaceState(null, '', '#settings'); render(); const f = app.querySelector('form[data-form="newchar"] input[name="first"]'); if (f) f.focus(); }
         else switchChar(t.value);
         break;
       case 'spec': {
@@ -1862,7 +1873,7 @@
     if (e.target.dataset.ifind != null) { clearPick(e.target.form); drawFind(e.target.form, { typing: true }); }
   });
   app.addEventListener('keydown', e => {
-    if (e.key === 'Enter' && e.target.dataset.bind === 'charName') e.target.blur();
+    if (e.key === 'Enter' && e.target.dataset.bind === 'charName') { e.preventDefault(); e.target.blur(); } // a name has no line breaks
     if (e.key === 'Enter' && e.target.dataset.ifind != null && !e.target.form.elements.wh.value) {
       // Enter takes the first match; the next Enter adds it
       const first = e.target.form.querySelector('[data-act="ipick"]:not([aria-disabled="true"])');
@@ -1928,7 +1939,7 @@
       return;
     }
     if (kind === 'newchar') {
-      const name = String(data.name || '').trim().slice(0, 24);
+      const name = [data.first, data.last].map(x => String(x || '').trim()).filter(Boolean).join(' ').replace(/\s+/g, ' ').slice(0, NAME_MAX);
       if (!name || !RACES[data.race] || !RACES[data.race].classes.includes(data.cls) || !SPECS[`${data.cls}-${data.spec}`]) return;
       const spec2 = data.spec2 && data.spec2 !== data.spec && SPECS[`${data.cls}-${data.spec2}`] ? data.spec2 : null;
       const c = newChar({ name, race: data.race, cls: data.cls, spec: data.spec, weapon: data.weapon, spec2 });
@@ -2007,10 +2018,10 @@
       }
     } else if (kind === 'gcreate') {
       const name = String(data.name || '').trim().slice(0, 40);
-      const me = String(data.me || '').trim().slice(0, 24);
+      const me = String(data.me || '').trim().slice(0, NAME_MAX);
       if (name && me) guildOp(() => createGuild(name, me));
     } else if (kind === 'gjoin') {
-      const me = String(data.name || '').trim().slice(0, 24);
+      const me = String(data.name || '').trim().slice(0, NAME_MAX);
       if (me && UI.join) guildOp(() => joinGuild(UI.join.gid, UI.join.code, me));
     }
   });
