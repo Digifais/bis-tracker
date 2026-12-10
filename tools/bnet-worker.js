@@ -6,13 +6,15 @@
  *   BLIZZARD_CLIENT_SECRET  that client's secret (add it as a Secret, not as plain text)
  *   ALLOWED_ORIGINS         optional: sites allowed to use it, comma-separated (default https://digifais.github.io)
  *
- * GET /?region=eu&name=first-last  →  { name, region, items: [{ slot, id, name, enchants: [effect ids] }] }
+ * GET /?region=eu&name=first-last  →  { name, region, items: [{ slot, id, name, quality, enchants: [effect ids] }] }
+ * quality is 0 (poor) to 5 (legendary); enchants are the permanent ones only (no weapon oils or other temporary ones).
  * Errors: 400 bad-request, 403 origin, 404 not-found (no such character, or its profile isn't shared), 502 blizzard.
  */
 
 const REGIONS = ['us', 'eu', 'kr', 'tw'];
 const CACHE_MS = 5 * 60 * 1000; // the same character again within 5 minutes is answered from memory
 const NAME_PART = /^[\p{L}]{2,24}$/u;
+const QUALITY = { POOR: 0, COMMON: 1, UNCOMMON: 2, RARE: 3, EPIC: 4, LEGENDARY: 5, ARTIFACT: 6, HEIRLOOM: 7 };
 
 let token = null;        // { value, until } — one token per worker instance, renewed shortly before it expires
 const recent = new Map(); // "region/name" → { at, status, body }
@@ -66,7 +68,9 @@ export default {
           slot: e.slot && e.slot.type || null,
           id: e.item.id,
           name: e.name || null,
-          enchants: (e.enchantments || []).map(x => x && x.enchantment_id).filter(Boolean),
+          quality: e.quality && e.quality.type in QUALITY ? QUALITY[e.quality.type] : null,
+          enchants: (e.enchantments || []).filter(x => x && (!x.enchantment_slot || x.enchantment_slot.type === 'PERMANENT'))
+            .map(x => x.enchantment_id).filter(Boolean),
         })),
       };
     }

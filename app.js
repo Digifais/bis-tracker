@@ -98,9 +98,13 @@
       rules: {},
       goal: GOAL_BY_KEY[s.goal] ? s.goal : 'best',
       bnet: null, // { name, region, at }: where Battle.net sync finds this character, and when it last did
+      worn: null, // { at, items: [{ slot, id, name, q, ench }] }: what the character wore in the game at the last sync
     };
     const bn = obj(s.bnet);
     if (bn.name && BNET_REGIONS[bn.region]) c.bnet = { name: String(bn.name).slice(0, NAME_MAX), region: bn.region, at: Number(bn.at) || 0 };
+    const wn = obj(s.worn);
+    if (Array.isArray(wn.items)) c.worn = { at: Number(wn.at) || 0, items: wn.items.filter(x => x && BNET_SLOT[x.slot] && Number(x.id)).slice(0, BNET_SLOTS.length)
+      .map(x => ({ slot: x.slot, id: Number(x.id), name: String(x.name || '').slice(0, 80), q: Number.isInteger(x.q) ? x.q : null, ench: Number(x.ench) || 0 })) };
     if (!SPECS[specKey(c)]) c.spec = legacy ? 'shadow' : specsOf(cls)[0];
     if (c.weapon !== '1h' && c.weapon !== '2h') c.weapon = legacy ? '2h' : defaultWeapon(c.cls, c.spec);
     if (CLASSES[cls].no2h) c.weapon = '1h';
@@ -727,6 +731,7 @@
           </div>
         </div>
         ${bnetBar()}
+        ${wornList()}
       </section>
       ${renderSlotPanel(infos[UI.slot])}
     </div>`;
@@ -915,15 +920,22 @@
     }
     return simHost;
   }
+  // What the character wore in the game at the last Battle.net sync, in the sim's slots, with the enchants it had.
+  function wornSlots(c) {
+    const slots = Array.from({ length: 17 }, () => null);
+    for (const x of (c.worn ? c.worn.items : [])) if (BNET_SIM[x.slot] != null) slots[BNET_SIM[x.slot]] = x.ench ? { id: x.id, enchant: x.ench } : { id: x.id };
+    return slots;
+  }
   function syncSim() {
     const show = !!C && UI.tab === 'sim' && !!simPage(C);
     if (simHost || show) simHostEl().hidden = !show;
     app.classList.toggle('with-sim', show);
-    if (show && (!SIM || SIM.key !== simKey(C)) && simLoading !== simKey(C)) loadSim('gear');
+    if (show && (!SIM || SIM.key !== simKey(C)) && simLoading !== simKey(C)) loadSim(C.worn ? 'worn' : 'gear');
   }
   async function loadSim(kind) {
     const c = C, key = simKey(c);
-    const slots = simSlots(c, kind === 'goal');
+    if (kind === 'worn' && !c.worn) kind = 'gear';
+    const slots = kind === 'worn' ? wornSlots(c) : simSlots(c, kind === 'goal');
     simLoading = key;
     let url;
     try { url = await simLink(c, slots); } catch (e) { simLoading = null; toast(`Couldn't build the sim link: ${esc(e.message)}`); return; }
@@ -941,9 +953,11 @@
   function renderSim() {
     if (!simPage(C)) return '<p class="hint">WoWSims has no sim for this spec.</p>';
     const mine = SIM && SIM.key === simKey(C) ? SIM : null;
-    const changed = mine && mine.kind === 'gear' && mine.sig !== JSON.stringify(simSlots(C, false));
+    const changed = mine && ((mine.kind === 'gear' && mine.sig !== JSON.stringify(simSlots(C, false)))
+      || (mine.kind === 'worn' && mine.sig !== JSON.stringify(wornSlots(C))));
     const what = !mine ? 'Loading your gear into WoWSims…'
       : mine.kind === 'goal' ? `Showing your <b>BiS goal</b>: the best item you can get in each slot under your rules, with the guide's enchants.`
+      : mine.kind === 'worn' ? `Showing <b>what you wear in the game</b> (${mine.filled} of 17 slots, from Battle.net${C.worn.at ? ` ${ago(C.worn.at)}` : ''}), with its enchants.`
       : `Showing <b>the gear you have</b> (${mine.filled} of ${activeSlots(C).reduce((n, s) => n + s.cap, 0)} slots), with the enchants you ticked under Raid Prep.`;
     return `<div class="simbar">
       <div class="simbar-text">
@@ -951,7 +965,8 @@
         <p class="hint">Loading only replaces the gear and enchants. Set your race (${esc((RACES[C.race] || {}).name || C.race)}), talents, buffs and consumables in WoWSims once: it remembers them. Hit <b>Simulate</b> there for your DPS. Simulations by <a href="${SIM_URL}" target="_blank" rel="noopener">WoWSims</a>, open source.</p>
       </div>
       <div class="simbar-btns">
-        <button class="btn ${changed ? 'glow' : ''}" data-act="simload" data-kind="gear">Load my gear</button>
+        ${C.worn ? `<button class="btn ${changed && mine.kind === 'worn' ? 'glow' : ''}" data-act="simload" data-kind="worn">Load what I wear</button>` : ''}
+        <button class="btn ${C.worn ? 'dark' : ''} ${changed && mine.kind === 'gear' ? 'glow' : ''}" data-act="simload" data-kind="gear">${C.worn ? 'Load my ticked gear' : 'Load my gear'}</button>
         <button class="btn dark" data-act="simload" data-kind="goal">Load my BiS goal</button>
         ${mine ? `<a class="btn dark" href="${esc(mine.url)}" target="_blank" rel="noopener" title="The same sim on wowsims.com">Open full screen ↗</a>` : ''}
       </div>
@@ -984,6 +999,33 @@
       <button class="btn sm" data-act="bnetsync" ${busy ? 'disabled' : ''}>${busy ? 'Syncing…' : '⟳ Sync gear from Battle.net'}</button>
       <span class="muted">${b ? `${esc(b.name)} · ${esc(BNET_REGIONS[b.region])}${b.at ? ` · synced ${ago(b.at)}` : ''} · <button class="linkbtn" data-act="bnetedit">Change</button>`
         : 'Ticks the gear you wear in the game.'}</span>
+    </div>`;
+  }
+  // Everything the character wore at the last sync, with Wowhead tooltips (enchant included) and how the guide grades it.
+  function wornList() {
+    const c = rawC(), w = c.worn;
+    if (!w || !w.items.length) return '';
+    const byWh = new Map();
+    for (const it of allItems(C)) { const wh = Number(it.custom ? it.wh : it.id); if (wh && !byWh.has(wh)) byWh.set(wh, it); }
+    const enchName = {};
+    for (const [k, eff] of Object.entries(SIM_ENCHANTS)) { const [type, id] = k.split(':'); const m = (META[type] || {})[id]; if (m && m.n) enchName[eff] = m.n.replace(/^Enchant [^-]+ - /, ''); }
+    const rows = BNET_SLOTS.map(([type, label, key]) => {
+      const x = w.items.find(i => i.slot === type);
+      if (!x) return '';
+      const it = byWh.get(x.id), meta = META.item[x.id] || {};
+      const q = meta.q ?? x.q ?? 1;
+      const grade = it ? `<span class="rank ${(RANKS[it.r] || RANKS.Option).cls}">${esc((RANKS[it.r] || RANKS.Option).label)}</span>` : '<span class="wnot">Not on your list</span>';
+      // an icon we know (the guide's items), else the empty slot's; hovering the name shows Wowhead's tooltip either way
+      const img = ICON(meta.i || 'inventoryslot_' + SLOT_BY_KEY[key].icon, 'medium');
+      return `<li><span class="slot wicon q${q}"><img src="${img}" alt="" loading="lazy"></span>
+        <span class="wname"><span class="wslot">${esc(label)}</span>
+          <a class="q${q}" href="${WOWHEAD}/item=${x.id}" target="_blank" rel="noopener"${x.ench ? ` data-wowhead="ench=${x.ench}"` : ''}>${esc(meta.n || x.name || `Item #${x.id}`)}</a>
+          ${x.ench ? `<span class="wench" title="Enchanted">✦ ${esc(enchName[x.ench] || 'Enchanted')}</span>` : ''}</span>
+        ${grade}</li>`;
+    }).join('');
+    return `<div class="worn">
+      <div class="worn-title">Wearing in the game <small>${plural(w.items.length, 'item')} · from Battle.net${w.at ? `, ${ago(w.at)}` : ''} · grades from your ${esc(specLabel(C.cls, C.spec))} ${esc(CLASSES[C.cls].name)} guide</small></div>
+      <ul class="wornlist">${rows}</ul>
     </div>`;
   }
   // Ask the worker what the character wears, and tick it. Sync only adds: it never unticks what you have.
@@ -1044,6 +1086,8 @@
       if (worn.some(x => BNET_SLOT[x.slot] === slot && (x.enchants || []).map(Number).includes(eff))) { ch.enchants[k] = true; ench++; }
     }
     ch.bnet = { name, region, at: Date.now() };
+    ch.worn = { at: Date.now(), items: worn.map(x => ({ slot: x.slot, id: Number(x.id), name: String(x.name || '').slice(0, 80),
+      q: Number.isInteger(x.quality) ? x.quality : null, ench: Number((x.enchants || [])[0]) || 0 })) };
     commit({ id });
     const done = [];
     if (added.length) done.push(`ticked ${added.slice(0, 3).map(it => `<b class="q${quality(it)}">${esc(it.name)}</b>`).join(', ')}${added.length > 3 ? ` and ${added.length - 3} more` : ''}`);
@@ -1813,7 +1857,7 @@
       commit();
       toast(C.wish[it.id] ? `★ <b class="q${quality(it)}">${esc(it.name)}</b> is on your wishlist${G.approved ? ': your guild sees it' : ''}` : `Removed from your wishlist`);
     },
-    simload(b) { loadSim(b.dataset.kind === 'goal' ? 'goal' : 'gear'); },
+    simload(b) { loadSim(['goal', 'worn'].includes(b.dataset.kind) ? b.dataset.kind : 'gear'); },
     ipick(b) {
       const f = b.closest('form');
       if (!f || b.getAttribute('aria-disabled') === 'true') return;
