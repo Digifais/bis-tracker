@@ -195,6 +195,7 @@
     tab: ['character', 'plan', 'raid', 'sim', 'guild', 'settings'].includes(HASH_TAB) ? HASH_TAB : 'character',
     gtab: GTABS.includes(HASH_SUB) ? HASH_SUB : GTABS[0], // Guild sub-tab
     cal: null,           // calendar month shown { y, m }; null = this month
+    calPick: null,       // the year the month picker shows while it's open; null = closed
     ev: null,            // calendar: the event that is open
     edit: null,          // calendar: the event form { id (null = new), date, n }
     slot: 'head',
@@ -1469,17 +1470,29 @@
     }
     const open = UI.ev && G.events.find(e => e.id === UI.ev);
     const isNow = cal.y === now.getFullYear() && cal.m === now.getMonth();
-    // years to pick from: last year to two years ahead, wider if events (or the month shown) fall outside that
-    const ys = G.events.map(e => new Date(e.start).getFullYear()).concat(cal.y, now.getFullYear() - 1, now.getFullYear() + 2);
-    const years = []; for (let y = Math.min(...ys); y <= Math.max(...ys); y++) years.push(y);
-    const months = Array.from({ length: 12 }, (_, m) => new Date(2000, m, 1).toLocaleDateString('en-GB', { month: 'long' }));
+    const month = first.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+    // The month picker: a year you page through and its twelve months, each with how many events it has
+    const py = UI.calPick;
+    const perMonth = new Map();
+    if (py != null) for (const e of G.events) { const d = new Date(e.start); if (d.getFullYear() === py) perMonth.set(d.getMonth(), (perMonth.get(d.getMonth()) || 0) + 1); }
+    const picker = py == null ? '' : `<div class="calpick" role="dialog" aria-label="Pick a month">
+      <div class="cphead">
+        <button class="btn dark sm" data-act="calpicky" data-d="-1" aria-label="Previous year">‹</button>
+        <b>${py}</b>
+        <button class="btn dark sm" data-act="calpicky" data-d="1" aria-label="Next year">›</button>
+      </div>
+      <div class="cpgrid">${Array.from({ length: 12 }, (_, m) => {
+        const d = new Date(py, m, 1), n = perMonth.get(m) || 0;
+        const sel = py === cal.y && m === cal.m, here = py === now.getFullYear() && m === now.getMonth();
+        return `<button class="cpm ${sel ? 'sel' : ''} ${here ? 'now' : ''}" data-act="calpickm" data-y="${py}" data-m="${m}" aria-label="${esc(d.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }))}${n ? `, ${plural(n, 'event')}` : ''}${here ? ', this month' : ''}" ${sel ? 'aria-current="date"' : ''}>${esc(d.toLocaleDateString('en-GB', { month: 'long' }).slice(0, 3))}${n ? `<i>${n}</i>` : ''}</button>`;
+      }).join('')}</div>
+    </div>`;
     return `<div class="calwrap">
       <section class="frame cal">
         <div class="frame-title">Guild calendar<small>Times are in your own time zone</small></div>
         <div class="calbar">
           <button class="btn dark sm calnav" data-act="calmove" data-d="-1" aria-label="Previous month" title="Previous month (← key)">‹</button>
-          <select class="calsel" data-bind="calm" aria-label="Month">${months.map((n, m) => `<option value="${m}" ${m === cal.m ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
-          <select class="calsel" data-bind="caly" aria-label="Year">${years.map(y => `<option value="${y}" ${y === cal.y ? 'selected' : ''}>${y}</option>`).join('')}</select>
+          <span class="calmwrap"><button class="calmonth" data-act="calpick" aria-haspopup="dialog" aria-expanded="${py != null}" title="Pick a month">${esc(month)} <span class="caret" aria-hidden="true">▾</span></button>${picker}</span>
           <button class="btn dark sm calnav" data-act="calmove" data-d="1" aria-label="Next month" title="Next month (→ key)">›</button>
           <span class="calbreak"></span>
           <button class="btn dark sm" data-act="caltoday" ${isNow ? 'disabled' : ''} title="Back to this month">Today</button>
@@ -2016,9 +2029,23 @@
       const c = UI.cal || monthOf(Date.now());
       const d = new Date(c.y, c.m + Number(b.dataset.d), 1);
       UI.cal = { y: d.getFullYear(), m: d.getMonth() };
+      UI.calPick = null;
       render();
     },
-    caltoday() { UI.cal = null; render(); },
+    caltoday() { UI.cal = null; UI.calPick = null; render(); },
+    calpick() {
+      UI.calPick = UI.calPick == null ? (UI.cal || monthOf(Date.now())).y : null;
+      render();
+      const f = app.querySelector('.cpm.sel') || app.querySelector('.cpm.now') || app.querySelector('.calmonth'); if (f) f.focus();
+    },
+    calpicky(b) { UI.calPick += Number(b.dataset.d) || 0; render(); const f = app.querySelector(`[data-act="calpicky"][data-d="${b.dataset.d}"]`); if (f) f.focus(); },
+    calpickm(b) {
+      const y = parseInt(b.dataset.y, 10), m = parseInt(b.dataset.m, 10);
+      if (Number.isInteger(y) && m >= 0 && m < 12) UI.cal = { y, m };
+      UI.calPick = null;
+      render();
+      const f = app.querySelector('.calmonth'); if (f) f.focus();
+    },
     evopen(b) { UI.ev = b.dataset.id; UI.edit = null; render(); showCalSide(); },
     evclose() { UI.ev = null; render(); },
     evnew(b) {
@@ -2123,11 +2150,6 @@
       case 'weapon2': if (rawC().spec2) { rawC().weapon2 = t.value === '1h' ? '1h' : '2h'; UI.slot = 'head'; commit(); } break;
       case 'race': if (RACES[t.value]) { C.race = t.value; commit(); } break;
       case 'gfilter': UI.gfilter = t.value; render(); break;
-      case 'calm': case 'caly': {
-        const c = UI.cal || monthOf(Date.now()), v = parseInt(t.value, 10);
-        if (Number.isInteger(v)) { UI.cal = t.dataset.bind === 'calm' ? { y: c.y, m: v % 12 } : { y: v, m: c.m }; render(); }
-        break;
-      }
       default: break;
     }
   });
@@ -2137,7 +2159,11 @@
     if (e.target.name === 'title' && e.target.form && e.target.form.dataset.form === 'event') evTitleChanged(e.target.form); // picking a suggestion
   });
   const calShift = d => { if (!app.querySelector('.calgrid')) return false; actions.calmove({ dataset: { d } }); return true; };
+  const calPickClose = () => { if (UI.calPick == null) return; UI.calPick = null; render(); const f = app.querySelector('.calmonth'); if (f) f.focus(); };
+  document.addEventListener('click', e => { if (UI.calPick != null && !e.target.closest('.calmwrap')) calPickClose(); });
   document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && UI.calPick != null) { calPickClose(); e.preventDefault(); return; }
+    if (UI.calPick != null) return; // in the picker the arrow keys stay with the buttons
     if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     if (e.target.closest && e.target.closest('input, select, textarea, [contenteditable]')) return; // the arrows move the caret there
     if (calShift(e.key === 'ArrowLeft' ? -1 : 1)) e.preventDefault();
