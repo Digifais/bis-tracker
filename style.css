@@ -19,7 +19,8 @@
 }
 
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; overflow-y: scroll; } /* always a scroll bar, so short and long pages line up (no sideways jump) */
+/* Always a scroll bar, so short and long pages line up (no sideways jump), in the theme's colors: bronze on dark. */
+html { -webkit-text-size-adjust: 100%; overflow-y: scroll; scrollbar-color: var(--bronze) var(--panel); }
 body {
   margin: 0;
   min-height: 100vh;
