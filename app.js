@@ -6,8 +6,24 @@
   const LS = 'gbis.v2';
   const LS_V1 = 'spbis.state.v1';        // single Shadow Priest tracker (before characters)
   const LS_OLD_SYNC = 'spbis.sync.v1';   // old GitHub-token sync, removed
-  const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-  const RAID_LENGTH_MS = 3.5 * 3600e3;
+  // Guild calendar
+  const GTABS = ['needs', 'calendar', 'roster', 'manage']; // Guild sub-tabs (manage: officers only)
+  const EV_TYPES = {
+    raid: { name: 'Raid', color: '#ff8000' },
+    dungeon: { name: 'Dungeon', color: '#3d9bff' },
+    pvp: { name: 'PvP', color: '#ff4d4d' },
+    boss: { name: 'World boss', color: '#b048f8' },
+    meeting: { name: 'Guild meeting', color: '#3fdc5a' },
+    other: { name: 'Other', color: '#a89f8c' },
+  };
+  const SU_STATUS = { yes: 'Coming', late: 'Late', maybe: 'Maybe', no: "Can't come" };
+  const ROLE_NAME = { tank: 'Tanks', healer: 'Healers', dps: 'Damage' };
+  const fmtDay = ms => new Date(ms).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+  const fmtTime = ms => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const monthOf = ms => { const d = new Date(ms); return { y: d.getFullYear(), m: d.getMonth() }; };
+  const evEnd = e => e.start + e.dur * 6e4;
+  const clampInt = (v, lo, hi) => Math.min(hi, Math.max(lo, parseInt(v, 10) || 0));
   const ICON = (name, size = 'large') => `https://wow.zamimg.com/images/wow/icons/${size}/${name}.jpg`;
   const SLOT_BY_KEY = Object.fromEntries(SLOTS.map(s => [s.key, s]));
   const REAL_ICON = (META.currency && META.currency[3469] && META.currency[3469].i) || 'inv_misc_coin_16';
@@ -155,7 +171,10 @@
   const [HASH_TAB, HASH_SUB] = location.hash.slice(1).split('/');
   const UI = {
     tab: ['character', 'plan', 'raid', 'guild', 'settings'].includes(HASH_TAB) ? HASH_TAB : 'character',
-    gtab: ['roster', 'manage'].includes(HASH_SUB) ? HASH_SUB : 'needs', // Guild sub-tab: who needs what, the roster, or manage (officers)
+    gtab: GTABS.includes(HASH_SUB) ? HASH_SUB : 'needs', // Guild sub-tab
+    cal: null,           // calendar month shown { y, m }; null = this month
+    ev: null,            // calendar: the event that is open
+    edit: null,          // calendar: the event form { id (null = new), date, n }
     slot: 'head',
     join: null,          // { gid, code, name } from an invite link
     gfilter: 'all',
@@ -412,25 +431,20 @@
   }
 
   /* ================= header / tabs ================= */
-  function nextRaid() {
-    const [h, m] = String(L.prefs.raid.time || '20:00').split(':').map(Number);
-    const now = new Date();
-    const d = new Date(now);
-    d.setHours(h || 0, m || 0, 0, 0);
-    d.setDate(d.getDate() + ((Number(L.prefs.raid.day) - now.getDay() + 7) % 7));
-    if (d.getTime() + RAID_LENGTH_MS < now.getTime()) d.setDate(d.getDate() + 7);
-    return d;
-  }
+  // The next (or current) raid on the guild calendar.
+  const nextRaidEvent = () => (G.approved ? G.events.filter(e => e.type === 'raid' && evEnd(e) > Date.now()).sort((a, b) => a.start - b.start)[0] || null : null);
   function countdownParts() {
-    const ms = nextRaid() - Date.now();
-    if (ms <= 0) return { live: true, text: 'Raid is on — good luck!' };
+    const e = nextRaidEvent();
+    if (!e) return null;
+    const ms = e.start - Date.now();
+    if (ms <= 0) return { e, live: true, text: 'Raid is on — good luck!' };
     const days = Math.floor(ms / 864e5), hrs = Math.floor((ms % 864e5) / 36e5), mins = Math.floor((ms % 36e5) / 6e4), secs = Math.floor((ms % 6e4) / 1e3);
-    return { live: false, text: `${days ? days + 'd ' : ''}${hrs}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s` };
+    return { e, live: false, text: `${days ? days + 'd ' : ''}${hrs}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s` };
   }
-  const raidWhen = () => `${DAYS[L.prefs.raid.day]} ${esc(L.prefs.raid.time)}`;
   function raidTimerHTML() {
     const c = countdownParts();
-    return `<div class="rt-label">Guild raid · ${raidWhen()}</div><div class="rt-big ${c.live ? 'live' : ''}">${esc(c.text)}</div>`;
+    if (!c) return '<span class="rt-label">Guild raid</span><span class="rt-big none">Not planned yet</span>';
+    return `<span class="rt-label">${esc(c.e.title)} · ${esc(fmtDay(c.e.start))} ${esc(fmtTime(c.e.start))}</span><span class="rt-big ${c.live ? 'live' : ''}">${esc(c.text)}</span>`;
   }
 
   function charSwitcher() {
@@ -468,7 +482,7 @@
           <div class="txt">${C.isOff ? `Off spec (${esc(specLabel(C.cls, C.spec))})` : 'Pre-raid'} BiS · ${p.done} / ${p.total} slots · ${p.pct}%</div>
         </div>
       </div>
-      <div class="raid" id="raidTimer">${raidTimerHTML()}</div>
+      ${G.approved ? `<button class="raid" id="raidTimer" data-act="raidopen" title="Open on the guild calendar">${raidTimerHTML()}</button>` : ''}
     </header>`;
   }
 
@@ -476,11 +490,12 @@
 
   function renderTabs(p) {
     const pendingN = G.approved && G.officer ? G.members.filter(m => m.status === 'pending').length : 0;
+    const guildN = pendingN + unansweredEvents().length;
     const tabs = [
       ['character', 'Character', ''],
       ['plan', 'Loot Plan', p.ups ? `<span class="badge">${p.ups}</span>` : ''],
       ['raid', 'Raid Prep', ''],
-      ['guild', 'Guild', pendingN ? `<span class="badge" title="Join requests">${pendingN}</span>` : ''],
+      ['guild', 'Guild', guildN ? `<span class="badge" title="${pendingN ? 'Join requests and events' : 'Events'} waiting for your answer">${guildN}</span>` : ''],
       ['settings', 'Settings & Sync', ''],
     ];
     return `<nav class="tabs" role="tablist">
@@ -688,14 +703,17 @@
   }
   function renderRaid(p) {
     const c = countdownParts();
+    const e = c && c.e, mine = e && mySignup(e.id);
     const ench = enchantList();
     const enchDone = ench.filter(e => C.enchants[e.key]).length;
     const clDone = C.checklist.filter(x => x.done).length;
     return `
     <section class="parchment">
       <h2>Guild Raid</h2>
-      <div class="countdown ${c.live ? 'live' : ''}" id="bigCountdown">${esc(c.text)}</div>
-      <div class="when">${raidWhen()} · change it under Settings</div>
+      <div class="countdown ${c ? (c.live ? 'live' : '') : 'none'}" id="bigCountdown">${c ? esc(c.text) : 'No raid planned'}</div>
+      <div class="when">${e ? `${esc(e.title)} · ${esc(fmtDay(e.start))} ${esc(fmtTime(e.start))}${e.signup ? ` · ${mine ? `you: ${esc(SU_STATUS[mine.status])}` : 'not signed up yet'}` : ''} · <button class="linkbtn" data-act="raidopen">See the event</button>`
+        : G.approved ? 'Your officers plan raids on the guild calendar. <button class="linkbtn" data-act="raidopen">Open the calendar</button>'
+        : 'Join a guild to see your next raid here.'}</div>
       <div class="ready-row">
         <div><b>${p.pct}%</b><span>Pre-raid BiS</span></div>
         ${ench.length ? `<div><b>${enchDone}/${ench.length}</b><span>Enchants</span></div>` : ''}
@@ -807,7 +825,7 @@
   }
 
   /* ================= guild ================= */
-  const G = { gid: null, guild: null, me: null, members: [], cards: [], invite: null, approved: false, officer: false, removed: false, loading: false, publishSoon: false };
+  const G = { gid: null, guild: null, me: null, members: [], cards: [], events: [], signups: [], invite: null, approved: false, officer: false, removed: false, loading: false, publishSoon: false };
 
   // Where an item comes from, as that character's own spec guide says it (guides differ, e.g. PvP vs reputation).
   const specSrc = new Map();
@@ -962,11 +980,167 @@
         <div class="frame-title">${esc(G.guild ? G.guild.name : 'Guild')}<small>${esc(STATUS_LABEL[G.me.status] || '')} · in the guild as ${esc(G.me.name)}</small></div>
         ${pending.length && !manage ? `<p class="gnote">${plural(pending.length, 'join request')} waiting for you. <button class="linkbtn" data-act="gsub" data-sub="manage">See requests</button></p>` : ''}
         <nav class="subtabs" role="tablist" aria-label="Guild">
-          ${sub('needs', 'Who needs what')}${sub('roster', 'Roster')}${G.officer ? sub('manage', 'Manage', pending.length ? `<span class="badge" title="Join requests">${pending.length}</span>` : '') : ''}
+          ${sub('needs', 'Who needs what')}${sub('calendar', 'Calendar', unansweredEvents().length ? `<span class="badge" title="Events waiting for your answer">${unansweredEvents().length}</span>` : '')}${sub('roster', 'Roster')}${G.officer ? sub('manage', 'Manage', pending.length ? `<span class="badge" title="Join requests">${pending.length}</span>` : '') : ''}
         </nav>
       </section>
-      ${manage ? renderManage(pending) : UI.gtab === 'roster' ? renderRoster() : renderNeeds()}`;
+      ${manage ? renderManage(pending) : UI.gtab === 'roster' ? renderRoster() : UI.gtab === 'calendar' ? renderCalendar() : renderNeeds()}`;
   }
+  /* ---------- guild calendar ---------- */
+  const mySignup = eid => G.signups.find(x => x.eid === eid && x.uid === uid()) || null;
+  // Sign-ups of people still in the guild.
+  function signupsOf(eid) {
+    const ok = new Set(G.members.filter(m => m.status !== 'pending').map(m => m.uid));
+    return G.signups.filter(x => x.eid === eid && ok.has(x.uid));
+  }
+  // Events in the next two weeks that ask for sign-ups and that you haven't answered.
+  function unansweredEvents() {
+    if (!G.approved) return [];
+    const now = Date.now(), soon = now + 14 * 864e5;
+    return G.events.filter(e => e.signup && e.start > now && e.start < soon && !mySignup(e.id));
+  }
+  const evStyle = e => `--ev:${(EV_TYPES[e.type] || EV_TYPES.other).color}`;
+  const evType = e => (EV_TYPES[e.type] || EV_TYPES.other).name;
+  function myMark(e) {
+    if (!e.signup || evEnd(e) < Date.now()) return '';
+    const m = mySignup(e.id);
+    if (!m) return '<span class="me st-none" title="Not answered yet">•</span>';
+    return `<span class="me st-${m.status}" title="You: ${esc(SU_STATUS[m.status])}">${{ yes: '✓', late: '✓', maybe: '?', no: '✗' }[m.status]}</span>`;
+  }
+
+  function renderCalendar() {
+    const now = new Date();
+    const cal = UI.cal || monthOf(now.getTime());
+    const first = new Date(cal.y, cal.m, 1);
+    const lead = (first.getDay() + 6) % 7; // weeks start on Monday
+    const weeks = Math.ceil((lead + new Date(cal.y, cal.m + 1, 0).getDate()) / 7);
+    const todayK = ymd(now);
+    const byDay = new Map();
+    for (const e of [...G.events].sort((a, b) => a.start - b.start)) {
+      const k = ymd(new Date(e.start));
+      if (!byDay.has(k)) byDay.set(k, []);
+      byDay.get(k).push(e);
+    }
+    let cells = '';
+    for (let i = 0; i < weeks * 7; i++) {
+      const d = new Date(cal.y, cal.m, 1 - lead + i);
+      const k = ymd(d);
+      cells += `<div class="cday ${d.getMonth() !== cal.m ? 'out' : ''} ${k === todayK ? 'today' : ''}">
+        <div class="cdhead"><span class="cdnum">${d.getDate()}</span>${G.officer && k >= todayK ? `<button class="cdadd" data-act="evnew" data-date="${k}" title="New event on ${esc(fmtDay(d))}" aria-label="New event on ${esc(fmtDay(d))}">＋</button>` : ''}</div>
+        ${(byDay.get(k) || []).map(e => `<button class="evchip ${UI.ev === e.id ? 'sel' : ''} ${evEnd(e) < Date.now() ? 'done' : ''}" style="${evStyle(e)}" data-act="evopen" data-id="${esc(e.id)}" title="${esc(fmtTime(e.start))} ${esc(e.title)} (${esc(evType(e))})"><time>${esc(fmtTime(e.start))}</time> <span>${esc(e.title)}</span>${myMark(e)}</button>`).join('')}
+      </div>`;
+    }
+    const open = UI.ev && G.events.find(e => e.id === UI.ev);
+    const month = first.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+    return `<div class="calwrap">
+      <section class="frame cal">
+        <div class="frame-title">Guild calendar<small>Times are in your own time zone</small></div>
+        <div class="calbar">
+          <button class="btn dark sm" data-act="calmove" data-d="-1" aria-label="Previous month">‹</button>
+          <b class="calmonth">${esc(month)}</b>
+          <button class="btn dark sm" data-act="calmove" data-d="1" aria-label="Next month">›</button>
+          ${cal.y !== now.getFullYear() || cal.m !== now.getMonth() ? '<button class="btn dark sm" data-act="caltoday">Today</button>' : ''}
+          <span class="spacer"></span>
+          ${G.officer ? '<button class="btn sm" data-act="evnew" aria-label="New event">＋ New<span class="wide-only"> event</span></button>' : ''}
+        </div>
+        <div class="calgrid">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => `<div class="cdow">${d}</div>`).join('')}${cells}</div>
+        <div class="calkey">${Object.values(EV_TYPES).map(t => `<span style="--ev:${t.color}">${esc(t.name)}</span>`).join('')}</div>
+      </section>
+      <div class="calside">${UI.edit && G.officer ? renderEventForm() : open ? renderEvent(open) : renderUpcoming()}</div>
+    </div>`;
+  }
+
+  function renderUpcoming() {
+    const up = G.events.filter(e => evEnd(e) > Date.now()).sort((a, b) => a.start - b.start).slice(0, 12);
+    return `<section class="frame">
+      <div class="frame-title">Coming up<small>${up.length ? 'Open an event to see who comes or to sign up' : 'Nothing planned yet'}</small></div>
+      ${up.length ? up.map(e => {
+        const m = e.signup ? mySignup(e.id) : null;
+        const d = new Date(e.start);
+        return `<button class="evrow" style="${evStyle(e)}" data-act="evopen" data-id="${esc(e.id)}">
+          <span class="evdate"><b>${d.getDate()}</b><small>${esc(d.toLocaleDateString('en-GB', { month: 'short' }))}</small></span>
+          <span class="evmain"><b>${esc(e.title)}</b><small>${esc(evType(e))} · ${esc(d.toLocaleDateString('en-GB', { weekday: 'short' }))} ${esc(fmtTime(e.start))}${e.start <= Date.now() ? ' · now' : ''}</small></span>
+          ${e.signup ? `<span class="sustat st-${m ? m.status : 'none'}">${m ? esc(SU_STATUS[m.status]) : 'Sign up'}</span>` : '<span></span>'}
+        </button>`;
+      }).join('') : `<p class="empty-note">${G.officer ? 'Click ＋ on a day, or New event, to plan a raid or anything else.' : 'Your guild leader and officers add raids and other events here.'}</p>`}
+    </section>`;
+  }
+
+  function renderEvent(e) {
+    const all = signupsOf(e.id);
+    const mine = all.find(x => x.uid === uid());
+    const started = e.start <= Date.now();
+    const going = all.filter(x => x.status === 'yes' || x.status === 'late');
+    const need = { tank: e.tanks, healer: e.healers, dps: 0 };
+    const row = x => `<div class="surow">
+        <img src="${ICON(specIcon(x.cls, x.spec), 'small')}" alt="">
+        <b style="color:${classColor(x.cls)}">${esc(x.char)}</b>${x.name !== x.char ? ` <small class="muted">${esc(x.name)}</small>` : ''}
+        ${x.status === 'late' ? '<span class="chip">Late</span>' : ''}${x.pick ? `<span class="chip ${x.pick}">${x.pick === 'confirmed' ? 'Confirmed' : 'Bench'}</span>` : ''}
+        ${G.officer && x.status !== 'no' ? `<select class="supick" data-supick="${esc(x.eid)}_${esc(x.uid)}" aria-label="Confirm or bench ${esc(x.char)}">
+          ${[['', '—'], ['confirmed', 'Confirmed'], ['bench', 'Bench']].map(([v, l]) => `<option value="${v}" ${x.pick === v ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}
+        ${x.note ? `<small class="sunote">${esc(x.note)}</small>` : ''}
+      </div>`;
+    const group = (title, list) => (list.length ? `<h3 class="sub-h">${title} <small>${list.length}</small></h3><div class="sulist">${list.map(row).join('')}</div>` : '');
+    const noAnswer = G.members.filter(m => m.status !== 'pending' && !all.some(x => x.uid === m.uid)).map(m => m.name).sort((a, b) => a.localeCompare(b));
+    const picked = { confirmed: going.filter(x => x.pick === 'confirmed').length, bench: all.filter(x => x.pick === 'bench').length };
+    // which of your characters (and off specs) can sign up
+    const opts = Object.values(L.chars).flatMap(c => [[c, false]].concat(c.spec2 ? [[c, true]] : []));
+    const cur = mine ? `${mine.charId}|${mine.spec === (L.chars[mine.charId] || {}).spec2 ? 1 : 0}` : `${rawC().id}|${offOn(rawC()) ? 1 : 0}`;
+    const signupBlock = `
+      <div class="evcounts">
+        ${['tank', 'healer', 'dps'].map(r => { const n = going.filter(x => x.role === r).length; return `<span class="${need[r] && n >= need[r] ? 'ok' : ''}">${ROLE_NAME[r]} ${n}${need[r] ? `/${need[r]}` : ''}</span>`; }).join('')}
+        <span class="${e.size && going.length >= e.size ? 'ok' : ''}">Coming ${going.length}${e.size ? `/${e.size}` : ''}</span>
+        ${picked.confirmed || picked.bench ? `<span>${picked.confirmed} confirmed${picked.bench ? ` · ${picked.bench} bench` : ''}</span>` : ''}
+      </div>
+      ${started ? '<p class="fineprint">This event has started, so sign-ups are closed.</p>' : `
+      <form class="suform" data-form="signup" data-keep="su:${esc(e.id)}" data-eid="${esc(e.id)}">
+        <div class="suhead">${mine ? `You: <b>${esc(SU_STATUS[mine.status])}</b> as ${esc(mine.char)}${mine.pick ? ` · ${mine.pick === 'confirmed' ? 'confirmed by an officer' : 'on the bench'}` : ''}` : '<b>Are you coming?</b>'}</div>
+        <label>Character<select name="who">${opts.map(([c, off]) => { const v = `${c.id}|${off ? 1 : 0}`; const sp = off ? c.spec2 : c.spec; return `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(c.name)} · ${esc(specLabel(c.cls, sp))} ${esc((CLASSES[c.cls] || {}).name || '')}${off ? ' (off spec)' : ''}</option>`; }).join('')}</select></label>
+        <label>Note<input type="text" name="note" maxlength="80" placeholder="Optional, e.g. 15 minutes late" value="${esc(mine ? mine.note : '')}"></label>
+        <div class="subtns">${Object.entries(SU_STATUS).map(([k, l]) => `<button class="btn sm ${mine && mine.status === k ? 'on' : 'dark'}" type="submit" name="status" value="${k}">${l}</button>`).join('')}</div>
+      </form>`}
+      ${['tank', 'healer', 'dps'].map(r => group(ROLE_NAME[r], going.filter(x => x.role === r))).join('')}
+      ${group('Maybe', all.filter(x => x.status === 'maybe'))}
+      ${group("Can't come", all.filter(x => x.status === 'no'))}
+      ${noAnswer.length && !started ? `<h3 class="sub-h">No answer yet <small>${noAnswer.length}</small></h3><p class="noans">${noAnswer.map(esc).join(', ')}</p>` : ''}`;
+    return `<section class="frame evd" style="${evStyle(e)}">
+      <div class="frame-title">${esc(e.title)}<small>${esc(evType(e))} · ${esc(fmtDay(e.start))} · ${esc(fmtTime(e.start))}–${esc(fmtTime(evEnd(e)))}</small></div>
+      <div class="row evtools"><button class="btn dark sm" data-act="evclose">← Coming up</button>
+        ${G.officer ? `<span class="spacer"></span><button class="btn dark sm" data-act="evedit" data-id="${esc(e.id)}">Edit</button><button class="btn dark sm" data-act="evdelete" data-id="${esc(e.id)}">Cancel event</button>` : ''}</div>
+      ${e.notes ? `<p class="evnotes">${esc(e.notes)}</p>` : ''}
+      ${e.signup ? signupBlock : '<p class="fineprint">No sign-ups for this event.</p>'}
+    </section>`;
+  }
+
+  function renderEventForm() {
+    const ed = UI.edit;
+    const e = ed.id ? G.events.find(x => x.id === ed.id) : null;
+    const v = e ? { ...e, date: ymd(new Date(e.start)), time: fmtTime(e.start) }
+      : { type: 'raid', title: '', date: ed.date, time: '20:00', dur: 180, notes: '', signup: true, size: 0, tanks: 0, healers: 0 };
+    const durs = [60, 90, 120, 150, 180, 210, 240, 300, 360];
+    if (!durs.includes(v.dur)) durs.push(v.dur);
+    const sizes = [0, 5, 10, 20, 25, 40];
+    if (!sizes.includes(v.size)) sizes.push(v.size);
+    return `<section class="frame">
+      <div class="frame-title">${e ? 'Edit event' : 'New event'}<small>Times are in your own time zone</small></div>
+      <form class="addform evform" data-form="event" data-keep="ev:${ed.n}">
+        <label>Type<select name="type">${Object.entries(EV_TYPES).map(([k, t]) => `<option value="${k}" ${v.type === k ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
+        <label>Title<input type="text" name="title" required maxlength="60" list="evPlaces" placeholder="e.g. Molten Core" value="${esc(v.title)}"></label>
+        <datalist id="evPlaces">${Object.values(INSTANCES).filter(i => i.kind === 'dungeon').map(i => `<option value="${esc(i.name)}">`).join('')}</datalist>
+        <label>Date<input type="date" name="date" required value="${esc(v.date)}"></label>
+        <label>Start<input type="time" name="time" required value="${esc(v.time)}"></label>
+        <label>Length<select name="dur">${durs.map(m => `<option value="${m}" ${v.dur === m ? 'selected' : ''}>${m % 60 ? (m / 60).toFixed(1) : m / 60} hours</option>`).join('')}</select></label>
+        ${e ? '<span></span>' : `<label>Repeat<select name="repeat"><option value="1">Just once</option>${[2, 3, 4, 6, 8, 12].map(n => `<option value="${n}">Weekly, ${n} times</option>`).join('')}</select></label>`}
+        <label class="full">Notes<textarea name="notes" maxlength="1000" placeholder="Optional: where to meet, what to bring, loot rules…">${esc(v.notes)}</textarea></label>
+        <label class="full check"><input type="checkbox" name="signup" ${v.signup ? 'checked' : ''}> Members sign up for this event</label>
+        <label>Group size<select name="size">${sizes.map(n => `<option value="${n}" ${v.size === n ? 'selected' : ''}>${n ? `${n} players` : 'No limit'}</option>`).join('')}</select></label>
+        <span></span>
+        <label>Tanks needed<input type="number" name="tanks" min="0" max="20" value="${Number(v.tanks) || 0}"></label>
+        <label>Healers needed<input type="number" name="healers" min="0" max="20" value="${Number(v.healers) || 0}"></label>
+        <div class="full"><button class="btn" type="submit">${e ? 'Save' : 'Add to calendar'}</button><button class="btn dark" type="button" data-act="evcancel">Cancel</button></div>
+      </form>
+    </section>`;
+  }
+
   // Officers only: join requests, the invite link, member roles, and disbanding the guild (leader).
   function renderManage(pending) {
     const me = cloud.user && cloud.user.uid;
@@ -1056,12 +1230,7 @@
         <div id="syncBox">${syncBoxInner()}</div>
       </section>
       <section class="frame">
-        <div class="frame-title">Raid night<small>Used for the countdown</small></div>
-        <div class="row"><label for="raidDay">Day</label>
-          <select id="raidDay" data-bind="raidDay">${DAYS.map((d, i) => `<option value="${i}" ${Number(L.prefs.raid.day) === i ? 'selected' : ''}>${d}</option>`).join('')}</select>
-          <label for="raidTime">Time</label><input id="raidTime" type="time" data-bind="raidTime" value="${esc(L.prefs.raid.time)}">
-        </div>
-        <div class="frame-title" style="margin-top:18px">Backup<small>Copy your characters by hand</small></div>
+        <div class="frame-title">Backup<small>Copy your characters by hand</small></div>
         <p>Copy this code and paste it on another computer under Import. Works without signing in.</p>
         <textarea readonly id="exportCode" aria-label="Export code">${esc(exportCode())}</textarea>
         <div class="row" style="margin-top:8px"><button class="btn dark" data-act="copyexport">Copy code</button></div>
@@ -1087,6 +1256,9 @@
     syncCur();
     const active = document.activeElement;
     const keepBind = active && active.dataset && active.dataset.bind;
+    // Forms marked data-keep (the event form, your sign-up) keep what you typed when a guild update re-renders the page.
+    const kept = [...app.querySelectorAll('form[data-keep]')].map(f => [f.dataset.keep, [...f.elements].filter(x => x.name && x.type !== 'submit').map(x => [x.name, x.type === 'checkbox' ? x.checked : x.value])]);
+    const keepFocus = active && active.form && active.form.dataset.keep ? [active.form.dataset.keep, active.name, (() => { try { return [active.selectionStart, active.selectionEnd]; } catch { return null; } })()] : null;
     const foot = `<footer class="foot">Data: <a href="${GUIDES_URL}" target="_blank" rel="noopener">Wowhead class guides (WoW: Forever)</a> · Tooltips by Wowhead${FAN_NOTE}</footer>`;
     // Until we know who you are and what you have. Characters saved on this computer by a signed-in account show right away.
     const knownHere = !!(C && L.owner);
@@ -1123,6 +1295,15 @@
     if (keepBind) {
       const el = app.querySelector(`[data-bind="${keepBind}"]`);
       if (el) el.focus();
+    }
+    for (const [key, vals] of kept) {
+      const f = app.querySelector(`form[data-keep="${CSS.escape(key)}"]`);
+      if (f) for (const [n, v] of vals) { const x = f.elements[n]; if (x && !(x instanceof RadioNodeList)) { if (x.type === 'checkbox') x.checked = v; else x.value = v; } }
+    }
+    if (keepFocus) {
+      const f = app.querySelector(`form[data-keep="${CSS.escape(keepFocus[0])}"]`);
+      const x = f && f.elements[keepFocus[1]];
+      if (x && x.focus) { x.focus({ preventScroll: true }); try { if (keepFocus[2] && keepFocus[2][0] != null) x.setSelectionRange(...keepFocus[2]); } catch { /* not a text field */ } }
     }
     const whApi = (window.WH && window.WH.Tooltips) || window.$WowheadPower;
     if (whApi && whApi.refreshLinks) {
@@ -1170,7 +1351,7 @@
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     gsub(b) {
-      UI.gtab = ['roster', 'manage'].includes(b.dataset.sub) ? b.dataset.sub : 'needs';
+      UI.gtab = GTABS.includes(b.dataset.sub) ? b.dataset.sub : 'needs';
       history.replaceState(null, '', tabHash());
       render();
     },
@@ -1289,8 +1470,49 @@
       if (confirm(`Disband ${G.guild ? G.guild.name : 'the guild'}? Everyone is removed and the guild page is gone. This cannot be undone.`)) guildOp(disbandGuild);
     },
     gclear() { guildOp(() => setProfile({ guild: null })); },
+    raidopen() {
+      const e = nextRaidEvent();
+      Object.assign(UI, { tab: 'guild', gtab: 'calendar', edit: null, ev: e ? e.id : null, cal: e ? monthOf(e.start) : null });
+      history.replaceState(null, '', tabHash());
+      render();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    calmove(b) {
+      const c = UI.cal || monthOf(Date.now());
+      const d = new Date(c.y, c.m + Number(b.dataset.d), 1);
+      UI.cal = { y: d.getFullYear(), m: d.getMonth() };
+      render();
+    },
+    caltoday() { UI.cal = null; render(); },
+    evopen(b) { UI.ev = b.dataset.id; UI.edit = null; render(); showCalSide(); },
+    evclose() { UI.ev = null; render(); },
+    evnew(b) {
+      if (!G.officer) return;
+      UI.edit = { id: null, date: b.dataset.date || ymd(new Date()), n: ++editSeq };
+      render(); showCalSide();
+      const t = app.querySelector('form[data-form="event"] [name="title"]');
+      if (t) t.focus({ preventScroll: true });
+    },
+    evedit(b) { if (G.officer) { UI.edit = { id: b.dataset.id, n: ++editSeq }; render(); showCalSide(); } },
+    evcancel() { UI.edit = null; render(); },
+    evdelete(b) {
+      const e = G.events.find(x => x.id === b.dataset.id);
+      if (!e || !confirm(`Cancel ${e.title} on ${fmtDay(e.start)}? It's removed from the calendar, with everyone's sign-ups.`)) return;
+      guildOp(async () => {
+        for (const x of G.signups.filter(y => y.eid === e.id)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'signups', `${e.id}_${x.uid}`)).catch(() => {});
+        await fb.fsM.deleteDoc(ref('guilds', G.gid, 'events', e.id));
+        UI.ev = null;
+        toast(`${esc(e.title)} is cancelled`);
+      });
+    },
     gjoincancel() { UI.join = null; history.replaceState(null, '', tabHash()); render(); },
   };
+  let editSeq = 0; // a new event form starts empty, even right after another one
+  // On narrow screens the event panel sits below the month: bring it into view.
+  function showCalSide() {
+    const el = app.querySelector('.calside');
+    if (el && el.getBoundingClientRect().top > innerHeight * 0.6) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
   function copyField(id, msg) {
     const ta = document.getElementById(id);
     if (!ta) return;
@@ -1309,11 +1531,10 @@
   app.addEventListener('change', e => {
     const t = e.target;
     if (t.dataset.nc) { updateNewCharForm(t.form, t.dataset.nc); return; }
+    if (t.dataset.supick) { if (G.officer) guildOp(() => fb.fsM.setDoc(ref('guilds', G.gid, 'signups', t.dataset.supick), { pick: ['confirmed', 'bench'].includes(t.value) ? t.value : '' }, { merge: true })); return; }
     switch (t.dataset.bind) {
       case 'charName': C.name = t.value.trim().slice(0, 24) || C.name; commit(); break;
       case 'reals': C.reals = Math.max(0, parseInt(t.value, 10) || 0); commit(); break;
-      case 'raidDay': L.prefs.raid.day = Number(t.value); commitPrefs(); break;
-      case 'raidTime': if (t.value) { L.prefs.raid.time = t.value; commitPrefs(); } break;
       case 'activeChar':
         if (t.value === '__new') { UI.tab = 'settings'; UI.addChar = true; history.replaceState(null, '', '#settings'); render(); const f = app.querySelector('form[data-form="newchar"] input[name="name"]'); if (f) f.focus(); }
         else switchChar(t.value);
@@ -1357,6 +1578,53 @@
     if (!kind) return;
     e.preventDefault();
     const data = Object.fromEntries(new FormData(f).entries());
+    if (kind === 'event') {
+      if (!G.officer || !UI.edit) return;
+      const title = String(data.title || '').trim().slice(0, 60);
+      const [y, mo, d] = String(data.date || '').split('-').map(Number);
+      const [h, mi] = String(data.time || '').split(':').map(Number);
+      if (!title || !y || !mo || !d || !Number.isFinite(h)) return;
+      const id = UI.edit.id, old = id && G.events.find(x => x.id === id);
+      const base = {
+        title, type: EV_TYPES[data.type] ? data.type : 'other', dur: clampInt(data.dur, 15, 1440) || 180,
+        notes: String(data.notes || '').trim().slice(0, 1000), signup: !!data.signup,
+        size: clampInt(data.size, 0, 100), tanks: clampInt(data.tanks, 0, 20), healers: clampInt(data.healers, 0, 20),
+        by: (old && old.by) || uid(), at: Date.now(),
+      };
+      const times = id ? 1 : clampInt(data.repeat, 1, 12) || 1;
+      guildOp(async () => {
+        let firstId = id;
+        for (let k = 0; k < times; k++) {
+          const r = id ? ref('guilds', G.gid, 'events', id) : fb.fsM.doc(col('guilds', G.gid, 'events'));
+          firstId = firstId || r.id;
+          await fb.fsM.setDoc(r, { ...base, start: new Date(y, mo - 1, d + 7 * k, h, mi || 0).getTime() }); // local time, also across summer time
+        }
+        Object.assign(UI, { edit: null, ev: firstId, cal: { y, m: mo - 1 } });
+        toast(id ? 'Event saved' : times > 1 ? `${times} weekly events added` : 'Event added');
+      });
+      return;
+    }
+    if (kind === 'signup') {
+      const ev = G.events.find(x => x.id === f.dataset.eid);
+      const status = e.submitter && e.submitter.value;
+      const [charId, off] = String(data.who || '').split('|');
+      const c = L.chars[charId];
+      if (!ev || !c || !SU_STATUS[status] || !G.approved || !G.me) return;
+      const spec = off === '1' && c.spec2 ? c.spec2 : c.spec;
+      const was = mySignup(ev.id);
+      const doc = {
+        eid: ev.id, uid: uid(), name: G.me.name, charId, char: c.name, cls: c.cls, spec, role: (SPECS[`${c.cls}-${spec}`] || {}).role || 'dps',
+        status, note: String(data.note || '').trim().slice(0, 80),
+        // an officer's confirm or bench stays, unless you can't come or switch character
+        pick: was && was.pick && status !== 'no' && was.charId === charId && was.spec === spec ? was.pick : '',
+        at: Date.now(),
+      };
+      guildOp(async () => {
+        await fb.fsM.setDoc(ref('guilds', G.gid, 'signups', `${ev.id}_${uid()}`), doc);
+        toast(`${esc(ev.title)}: ${esc(SU_STATUS[status])}`);
+      });
+      return;
+    }
     if (kind === 'newchar') {
       const name = String(data.name || '').trim().slice(0, 24);
       if (!name || !RACES[data.race] || !RACES[data.race].classes.includes(data.cls) || !SPECS[`${data.cls}-${data.spec}`]) return;
@@ -1744,7 +2012,7 @@
   function setGuild(gid) {
     if (gid === G.gid && (gid || !G.removed)) return;
     stopAll(gsubs); stopAll(gApprovedSubs);
-    Object.assign(G, { gid, guild: null, me: null, members: [], cards: [], invite: null, approved: false, officer: false, removed: false, publishSoon: false });
+    Object.assign(G, { gid, guild: null, me: null, members: [], cards: [], events: [], signups: [], invite: null, approved: false, officer: false, removed: false, publishSoon: false });
     if (!gid || !fb || !cloud.user) return;
     gsubs.push(fb.fsM.onSnapshot(ref('guilds', gid), s => { G.guild = s.exists() ? s.data() : null; render(); }, () => {}));
     gsubs.push(fb.fsM.onSnapshot(ref('guilds', gid, 'members', uid()), onMyMember, e => setSync('error', fsErr(e))));
@@ -1754,7 +2022,7 @@
     const wasOfficer = G.officer;
     if (!snap.exists()) {
       stopAll(gApprovedSubs);
-      Object.assign(G, { me: null, members: [], cards: [], invite: null, approved: false, officer: false, removed: true, publishSoon: false });
+      Object.assign(G, { me: null, members: [], cards: [], events: [], signups: [], invite: null, approved: false, officer: false, removed: true, publishSoon: false });
       render();
       return;
     }
@@ -1764,7 +2032,7 @@
     G.officer = ['officer', 'owner'].includes(G.me.status);
     if (G.approved !== wasApproved || G.officer !== wasOfficer) {
       stopAll(gApprovedSubs);
-      G.members = []; G.cards = []; G.invite = null;
+      G.members = []; G.cards = []; G.events = []; G.signups = []; G.invite = null;
       if (G.approved) {
         const gid = G.gid;
         gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'members'), s => { G.members = s.docs.map(d => ({ uid: d.id, ...d.data() })); render(); }, () => {}));
@@ -1773,6 +2041,8 @@
           if (G.publishSoon) { G.publishSoon = false; publishAll(); } // compare with what the guild already has
           render();
         }, () => {}));
+        gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'events'), s => { G.events = s.docs.map(d => ({ ...d.data(), id: d.id })).filter(e => typeof e.start === 'number' && typeof e.dur === 'number'); render(); }, () => {}));
+        gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'signups'), s => { G.signups = s.docs.map(d => d.data()).filter(x => x && x.eid && x.uid); render(); }, () => {}));
         if (G.officer) gApprovedSubs.push(fb.fsM.onSnapshot(ref('guilds', gid, 'secret', 'invite'), s => { G.invite = s.exists() ? s.data().code : null; render(); }, () => {}));
         if (!wasApproved) G.publishSoon = true;
       }
@@ -1865,6 +2135,7 @@
   }
   const setMember = (m, data) => fb.fsM.setDoc(ref('guilds', G.gid, 'members', m), data, { merge: true });
   async function removeMember(m) {
+    for (const su of G.signups.filter(x => x.uid === m)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'signups', `${su.eid}_${m}`)).catch(() => {});
     for (const card of G.cards.filter(x => x.uid === m)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'chars', `${m}_${card.charId}`));
     await fb.fsM.deleteDoc(ref('guilds', G.gid, 'members', m));
   }
@@ -1873,11 +2144,14 @@
     if (G.approved) for (const c of new Set(Object.keys(L.chars).concat(G.cards.filter(x => x.uid === uid()).map(x => x.charId)))) {
       await fb.fsM.deleteDoc(ref('guilds', gid, 'chars', `${uid()}_${c}`)).catch(() => {});
     }
+    for (const su of G.signups.filter(x => x.uid === uid())) await fb.fsM.deleteDoc(ref('guilds', gid, 'signups', `${su.eid}_${su.uid}`)).catch(() => {});
     await fb.fsM.deleteDoc(ref('guilds', gid, 'members', uid()));
     await setProfile({ guild: null });
   }
   async function disbandGuild() {
     const gid = G.gid;
+    for (const su of G.signups) await fb.fsM.deleteDoc(ref('guilds', gid, 'signups', `${su.eid}_${su.uid}`)).catch(() => {});
+    for (const e of G.events) await fb.fsM.deleteDoc(ref('guilds', gid, 'events', e.id)).catch(() => {});
     for (const card of G.cards) await fb.fsM.deleteDoc(ref('guilds', gid, 'chars', `${card.uid}_${card.charId}`)).catch(() => {});
     for (const m of G.members.filter(x => x.uid !== uid())) await fb.fsM.deleteDoc(ref('guilds', gid, 'members', m.uid)).catch(() => {});
     await fb.fsM.deleteDoc(ref('guilds', gid, 'secret', 'invite')).catch(() => {});
@@ -1892,7 +2166,7 @@
     const el = document.getElementById('raidTimer');
     if (el) el.innerHTML = raidTimerHTML();
     const big = document.getElementById('bigCountdown');
-    if (big) { const c = countdownParts(); big.textContent = c.text; big.classList.toggle('live', c.live); }
+    if (big) { const c = countdownParts(); big.textContent = c ? c.text : 'No raid planned'; big.classList.toggle('live', !!(c && c.live)); }
   }, 1000);
 
   window.addEventListener('pagehide', () => { if (pushTimer) flush(); });
