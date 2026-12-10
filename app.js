@@ -104,6 +104,7 @@
       region: BNET_REGIONS[s.region] ? s.region : BNET_REGIONS[obj(s.bnet).region] ? s.bnet.region : 'eu', // Battle.net region, for the gear sync
       worn: null, // { at, items: [{ slot, id, name, q, i, ench }] }: what the character wore in the game at the last sync (i: icon)
       avatar: AVATAR_URL.test(s.avatar) ? s.avatar : null, // the character's portrait from the last Battle.net sync
+      level: Number.isInteger(s.level) && s.level > 0 && s.level <= 100 ? s.level : null, // its level then; null: shown as 60
     };
     const wn = obj(s.worn);
     if (Array.isArray(wn.items)) c.worn = { at: Number(wn.at) || 0, items: wn.items.filter(x => x && BNET_SLOT[x.slot] && Number(x.id)).slice(0, BNET_SLOTS.length)
@@ -594,7 +595,8 @@
   const rankBadge = r => `<span class="rank ${(RANKS[r] || RANKS.Option).cls}">${esc((RANKS[r] || RANKS.Option).label)}</span>`;
   const classColor = cls => (CLASSES[cls] || {}).color || '#fff';
   const specsText = c => esc(specLabel(c.cls, c.spec)) + (c.spec2 ? ` / ${esc(specLabel(c.cls, c.spec2))}` : '');
-  const charLine = c => `Level 60 ${esc(RACES[c.race].name)} <span class="cls" style="color:${classColor(c.cls)}">${esc(CLASSES[c.cls].name)}</span> · <span class="spec">${specsText(c)}</span>`;
+  const levelOf = c => (L.chars[c.id] || c).level || 60; // from the last Battle.net sync; the tracker is about level 60 otherwise
+  const charLine = c => `Level ${levelOf(c)} ${esc(RACES[c.race].name)} <span class="cls" style="color:${classColor(c.cls)}">${esc(CLASSES[c.cls].name)}</span> · <span class="spec">${specsText(c)}</span>`;
   const specIcon = (cls, spec) => SPEC_ICONS[`${cls}-${spec}`] || 'inv_misc_questionmark';
   function wishBtn(it, inf) {
     if (it.custom || (inf ? inf.has(it) : isOwned(it))) return '';
@@ -649,13 +651,13 @@
     <header class="topbar frame">
       <div class="portrait">${rawC().avatar
         ? `<img class="face" src="${esc(rawC().avatar)}" data-fallback="${ICON(specIcon(C.cls, C.spec))}" alt=""><img class="specb" src="${ICON(specIcon(C.cls, C.spec), 'small')}" alt="" title="${esc(specLabel(C.cls, C.spec))}">`
-        : `<img src="${ICON(specIcon(C.cls, C.spec))}" alt="">`}<span class="lvl">60</span></div>
+        : `<img src="${ICON(specIcon(C.cls, C.spec))}" alt="">`}<span class="lvl" title="Level ${levelOf(C)}">${levelOf(C)}</span></div>
       <div class="who">
         <div class="namerow">
           <textarea class="charname" data-bind="charName" rows="1" maxlength="${NAME_MAX}" aria-label="Character name" spellcheck="false" title="Click to rename" style="color:${classColor(C.cls)}">${esc(C.name)}</textarea>
           ${charSwitcher()}
         </div>
-        <div class="sub">Level 60 ${esc(RACES[C.race].name)} <span class="cls" style="color:${classColor(C.cls)}">${esc(CLASSES[C.cls].name)}</span> · ${specSwitch()}</div>
+        <div class="sub">Level ${levelOf(C)} ${esc(RACES[C.race].name)} <span class="cls" style="color:${classColor(C.cls)}">${esc(CLASSES[C.cls].name)}</span> · ${specSwitch()}</div>
         <div class="xp" title="${goalOf(C).key === 'best' ? 'Slots where you own the best item you can get under your rules' : `Slots where you own an item graded ${esc(goalOf(C).label.toLowerCase())}, or the best you can get if that is lower`}. Change what counts under Settings &amp; Sync.">
           <div class="fill" style="width:${p.pct}%"></div>
           <div class="txt">${C.isOff ? `Off spec (${esc(specLabel(C.cls, C.spec))})` : 'Pre-raid'} ${esc(goalOf(C).short)} · ${p.done} / ${p.total} slots · ${p.pct}%</div>
@@ -1117,6 +1119,7 @@
       if (worn.some(x => BNET_SLOT[x.slot] === slot && (x.enchants || []).map(Number).includes(eff))) { ch.enchants[k] = true; ench++; }
     }
     if (AVATAR_URL.test(body.avatar)) ch.avatar = body.avatar;
+    if (Number.isInteger(body.level) && body.level > 0 && body.level <= 100) ch.level = body.level;
     ch.worn = { at: Date.now(), items: worn.map(x => ({ slot: x.slot, id: Number(x.id), name: String(x.name || '').slice(0, 80),
       q: Number.isInteger(x.quality) ? x.quality : null, i: ICON_NAME.test(x.icon) ? x.icon : '', ench: Number((x.enchants || [])[0]) || 0 })) };
     commit({ id });

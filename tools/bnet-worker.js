@@ -6,8 +6,9 @@
  *   BLIZZARD_CLIENT_SECRET  that client's secret (add it as a Secret, not as plain text)
  *   ALLOWED_ORIGINS         optional: sites allowed to use it, comma-separated (default https://digifais.github.io)
  *
- * GET /?region=eu&name=first-last  →  { name, region, avatar, items: [{ slot, id, name, quality, icon, enchants: [effect ids] }] }
- * avatar is the address of the character's portrait (its head, as Blizzard renders it), or null if Blizzard has none.
+ * GET /?region=eu&name=first-last  →  { name, region, level, avatar, items: [{ slot, id, name, quality, icon, enchants: [effect ids] }] }
+ * level is the character's level from its profile; avatar is the address of its portrait (its head, as Blizzard renders
+ * it). Either is null if Blizzard has none.
  * quality is 0 (poor) to 5 (legendary); icon is the icon as Blizzard names it: a file name (e.g. inv_helmet_29), or for WoW: Forever the icon's number
  * (e.g. 133152, served at https://render.worldofwarcraft.com/icons/56/133152.jpg); null if Blizzard has none;
  * enchants are the permanent ones only (no weapon oils or other temporary ones).
@@ -65,12 +66,13 @@ export default {
     } else {
       const data = await res.json();
       const worn = (data.equipped_items || []).filter(e => e && e.item && e.item.id);
-      const [found, avatar] = await Promise.all([Promise.all(worn.map(e => iconOf(e, region, bearer))), avatarOf(data, region, slug, bearer)]);
+      const [found, profile] = await Promise.all([Promise.all(worn.map(e => iconOf(e, region, bearer))), profileOf(data, region, slug, bearer)]);
       status = 200;
       body = {
         name: data.character && data.character.name || null,
         region,
-        avatar,
+        level: profile.level,
+        avatar: profile.avatar,
         items: worn.map((e, n) => ({
           slot: e.slot && e.slot.type || null,
           id: e.item.id,
@@ -123,23 +125,31 @@ async function blizzardJson(url, bearer) {
   } catch { return null; }
 }
 
-// The character's portrait: its character-media page, found next to its equipment page, or else through the link on
-// its profile. Only an image on Blizzard's render server is passed on. Anything that goes wrong gives null.
-async function avatarOf(data, region, slug, bearer) {
+// The character's level and portrait. The level is on its profile page (linked from the equipment page); the portrait
+// on its character-media page, next to the equipment page or else linked from the profile. Only an image on Blizzard's
+// render server is passed on. Anything that goes wrong gives null for that part.
+async function profileOf(data, region, slug, bearer) {
   const base = `https://${region}.api.blizzard.com/profile/wow/character/${encodeURIComponent(slug)}`;
-  let media = await blizzardJson(new URL(`${base}/character-media?namespace=profile-forever-${region}&locale=en_US`), bearer);
+  const link = blizzardUrl(data.character && data.character.key && data.character.key.href, region, '/profile/wow/character/')
+    || new URL(`${base}?namespace=profile-forever-${region}&locale=en_US`);
+  const [summary, direct] = await Promise.all([
+    blizzardJson(link, bearer),
+    blizzardJson(new URL(`${base}/character-media?namespace=profile-forever-${region}&locale=en_US`), bearer),
+  ]);
+  let media = direct;
   if (!media) {
-    const profile = blizzardUrl(data.character && data.character.key && data.character.key.href, region, '/profile/wow/character/');
-    const summary = profile && await blizzardJson(profile, bearer);
-    const link = summary && blizzardUrl(summary.media && summary.media.href, region, '/profile/wow/character/');
-    media = link && await blizzardJson(link, bearer);
+    const m = summary && blizzardUrl(summary.media && summary.media.href, region, '/profile/wow/character/');
+    media = m && await blizzardJson(m, bearer);
   }
+  const level = summary && Number.isInteger(summary.level) && summary.level > 0 && summary.level <= 100 ? summary.level : null;
   const assets = media && Array.isArray(media.assets) ? media.assets : [];
   const pick = (assets.find(a => a && a.key === 'avatar') || {}).value || (media && media.avatar_url) || null; // avatar_url: the older shape
+  let avatar = null;
   try {
     const url = new URL(pick);
-    return url.protocol === 'https:' && url.hostname === 'render.worldofwarcraft.com' && /\.(jpe?g|png)$/i.test(url.pathname) ? url.href : null;
-  } catch { return null; }
+    if (url.protocol === 'https:' && url.hostname === 'render.worldofwarcraft.com' && /\.(jpe?g|png)$/i.test(url.pathname)) avatar = url.href;
+  } catch { /* no portrait */ }
+  return { level, avatar };
 }
 
 async function getToken(env) {
