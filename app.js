@@ -740,7 +740,7 @@
       hint = `${capNote}Anything better here is hidden by your rules (${esc(catsIn(betterHidden).join(', '))}), so this is as good as it gets. You can change the rules under Settings.`;
     }
     return `
-    <section class="frame" style="padding:0 16px 16px">
+    <section class="frame" style="padding:0 1rem 1rem">
       <div class="frame-title">${esc(name)}<small>From the Wowhead ${esc(specLabel(C.cls, C.spec))} ${esc(CLASSES[C.cls].name)} guide</small></div>
       <div class="panel-head"><h2>${esc(name)}</h2>${verdict}</div>
       <p class="hint">${hint}</p>
@@ -826,7 +826,7 @@
         <button class="toggle" data-act="toggleside"><span class="check ${C.showSide ? 'on' : ''}">✓</span> Show sidegrades</button>
       </div>
       ${runs.length ? `<div class="cards">${runs.map(groupCard).join('')}</div>` : '<p class="empty-note">No dungeon upgrades left. Time to raid!</p>'}
-      ${others.length ? `<h2 class="frame-title" style="margin:34px 0 18px;background:none;border:0">Quests, vendors &amp; long-term goals</h2>
+      ${others.length ? `<h2 class="frame-title" style="margin:2.125rem 0 1.125rem;background:none;border:0">Quests, vendors &amp; long-term goals</h2>
         <div class="cards">${others.map(groupCard).join('')}</div>` : ''}
       ${cleared.length ? `<p class="done-list"><b>Nothing left for you in:</b> ${cleared.map(esc).join(' · ')}</p>` : ''}
     `;
@@ -873,11 +873,11 @@
               <button class="x" data-act="cldel" data-id="${esc(x.id)}" title="Remove" aria-label="Remove ${esc(x.t)}">×</button></li>`).join('')}
           </ul>
           <form class="addline" data-form="cl"><input type="text" name="t" maxlength="80" placeholder="Add something to bring or do…" required><button class="btn sm" type="submit">Add</button></form>
-          <div style="margin-top:10px"><button class="btn dark sm" data-act="clreset">Untick all (next raid)</button></div>
+          <div style="margin-top:0.625rem"><button class="btn dark sm" data-act="clreset">Untick all (next raid)</button></div>
         </div>
         <div>
           <h3>Enchants</h3>
-          ${ench.length ? `<p class="small" style="margin:0 0 6px;font-size:13px;color:#6b4a22">From the guide. Ask a guild enchanter or leatherworker if you don't make them yourself.</p>
+          ${ench.length ? `<p class="small" style="margin:0 0 0.375rem;font-size:0.8125rem;color:#6b4a22">From the guide. Ask a guild enchanter or leatherworker if you don't make them yourself.</p>
           <ul class="plist">
             ${ench.map(e => {
               const ekey = (C.isOff ? C.spec + ':' : '') + e.key; // off-spec enchants are ticked separately
@@ -964,7 +964,7 @@
       <p>Pick your character and spec to get the Wowhead BiS list for it. You can add more characters later.</p>
       ${invite}
       ${newCharForm({ first: true })}
-      ${cloud.user ? '<p class="fineprint" style="margin-top:14px">Wrong Google account? <button class="linkbtn" data-act="signout">Sign out</button></p>' : ''}
+      ${cloud.user ? '<p class="fineprint" style="margin-top:0.875rem">Wrong Google account? <button class="linkbtn" data-act="signout">Sign out</button></p>' : ''}
     </section>`;
   }
 
@@ -1337,7 +1337,7 @@
             <small>${esc(r.desc)} (${plural(n, 'item')} in your guide.)</small>
           </button>`;
         }).join('')}
-        <p class="fineprint" style="margin-top:10px">Hidden items stay visible per slot, greyed out under "Hidden by your rules". Items you already own always count.</p>
+        <p class="fineprint" style="margin-top:0.625rem">Hidden items stay visible per slot, greyed out under "Hidden by your rules". Items you already own always count.</p>
       </section>`;
   }
 
@@ -1369,7 +1369,7 @@
         ${R.spec2 && !CLASSES[R.cls].no2h ? `<label>Weapons <select data-bind="weapon2">${weaponOptions(R.cls, R.spec2, R.weapon2)}</select></label>` : ''}
         <span class="fineprint">${R.spec2 ? 'Switch between your specs at the top. Items you tick count for both.' : 'Dual spec? Add your second spec here.'}</span>
       </div>
-      ${UI.addChar ? `<h3 class="sub-h">New character</h3>${newCharForm()}` : '<div class="row" style="margin-top:12px"><button class="btn" data-act="addchar">＋ Add a character</button></div>'}
+      ${UI.addChar ? `<h3 class="sub-h">New character</h3>${newCharForm()}` : '<div class="row" style="margin-top:0.75rem"><button class="btn" data-act="addchar">＋ Add a character</button></div>'}
     </section>`;
   }
 
@@ -1385,9 +1385,9 @@
         <div class="frame-title">Backup<small>Copy your characters by hand</small></div>
         <p>Copy this code and paste it on another computer under Import. Works without signing in.</p>
         <textarea readonly id="exportCode" aria-label="Export code">${esc(exportCode())}</textarea>
-        <div class="row" style="margin-top:8px"><button class="btn dark" data-act="copyexport">Copy code</button></div>
+        <div class="row" style="margin-top:0.5rem"><button class="btn dark" data-act="copyexport">Copy code</button></div>
         <form data-form="import"><textarea name="code" placeholder="Paste a backup code here…" aria-label="Import code"></textarea>
-          <div class="row" style="margin-top:8px"><button class="btn" type="submit">Import</button></div></form>
+          <div class="row" style="margin-top:0.5rem"><button class="btn" type="submit">Import</button></div></form>
       </section>
       <section class="frame">
         <div class="frame-title">About<small>Where the data comes from</small></div>
