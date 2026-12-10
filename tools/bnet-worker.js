@@ -15,6 +15,8 @@
  * which asks Blizzard who they are and returns them to the page as <page>#bnet=<token>, or <page>#bnet-error=<reason>
  * (denied, blizzard, not-configured or signing). The token is a Firebase custom token for the user "bnet-<Battle.net
  * account id>", with the BattleTag as the claim "battletag"; it is valid for 5 minutes.
+ * GET /login?to=<page>&peek=1  is a check: after Battle.net it shows what Blizzard shares about your WoW: Forever
+ * characters (the account's character list and their talents) on a page, and signs nothing in.
  *
  * Gear: GET /?region=eu&name=first-last  →  { name, region, level, avatar, items: [{ slot, id, name, quality, icon, enchants: [effect ids] }] }
  * level is the character's level from its profile; avatar is the address of its portrait (its head, as Blizzard renders
@@ -218,14 +220,16 @@ const AGAIN = 'Go back to the BiS Tracker and click "Sign in with Battle.net" ag
 // Step 1: off to Battle.net. The state carries the page to return to, signed so it can't be changed on the way, and a
 // random number that must match a cookie in this browser: a sign-in can only finish in the browser that started it.
 async function login(req, env, allowed) {
-  const to = returnTo(new URL(req.url).searchParams.get('to'), allowed);
+  const lq = new URL(req.url).searchParams;
+  const to = returnTo(lq.get('to'), allowed);
+  const peek = lq.get('peek') === '1';
   if (!to) return page(400, `This sign-in link doesn't come from the BiS Tracker. ${AGAIN}`);
   if (!env.BLIZZARD_CLIENT_ID || !env.BLIZZARD_CLIENT_SECRET || !env.FIREBASE_SERVICE_ACCOUNT) return back(to, 'bnet-error=not-configured');
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
-  const body = b64url(enc(JSON.stringify({ to, n: nonce, t: Date.now() })));
+  const body = b64url(enc(JSON.stringify({ to, n: nonce, t: Date.now(), ...(peek ? { p: 1 } : {}) })));
   const sig = b64url(await crypto.subtle.sign('HMAC', await stateKey(env), enc(body)));
   const auth = new URL('https://oauth.battle.net/authorize');
-  auth.search = new URLSearchParams({ response_type: 'code', client_id: env.BLIZZARD_CLIENT_ID, redirect_uri: callbackUrl(req), scope: 'openid', state: `${body}.${sig}` });
+  auth.search = new URLSearchParams({ response_type: 'code', client_id: env.BLIZZARD_CLIENT_ID, redirect_uri: callbackUrl(req), scope: peek ? 'openid wow.profile' : 'openid', state: `${body}.${sig}` });
   return new Response(null, { status: 302, headers: {
     Location: auth.href, 'Cache-Control': 'no-store',
     'Set-Cookie': `${COOKIE}=${nonce}; Max-Age=${SIGNIN_MS / 1000}; Path=/callback; Secure; HttpOnly; SameSite=Lax`,
@@ -247,7 +251,7 @@ async function callback(req, env, allowed) {
   }
   if (q.get('error') || !q.get('code')) return back(to, 'bnet-error=denied'); // the player said no on Battle.net's page
 
-  let who;
+  let who, access;
   try {
     const tr = await fetch('https://oauth.battle.net/token', {
       method: 'POST',
@@ -255,11 +259,12 @@ async function callback(req, env, allowed) {
       body: new URLSearchParams({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: callbackUrl(req) }),
     });
     if (!tr.ok) throw new Error('token ' + tr.status);
-    const t = await tr.json();
-    const ur = await fetch('https://oauth.battle.net/userinfo', { headers: { Authorization: `Bearer ${t.access_token}` } });
+    access = (await tr.json()).access_token;
+    const ur = await fetch('https://oauth.battle.net/userinfo', { headers: { Authorization: `Bearer ${access}` } });
     if (!ur.ok) throw new Error('userinfo ' + ur.status);
     who = await ur.json();
   } catch { return back(to, 'bnet-error=blizzard'); }
+  if (st.p) return peekPage(access, who, to);
   const id = String(who && (who.id != null ? who.id : who.sub) || '');
   if (!/^\d{1,20}$/.test(id)) return back(to, 'bnet-error=blizzard');
   const tag = who && typeof who.battletag === 'string' && who.battletag.length <= 40 ? who.battletag : null;
@@ -282,4 +287,50 @@ async function customToken(env, uid, claims) {
   const body = b64url(enc(JSON.stringify({ iss: signer.email, sub: signer.email, aud: FIREBASE_AUD, iat: now, exp: now + 300, uid, ...(claims ? { claims } : {}) })));
   const sig = b64url(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', signer.key, enc(`${head}.${body}`)));
   return `${head}.${body}.${sig}`;
+}
+
+// The check page (/login?peek=1): what Blizzard shares about this account's WoW: Forever characters, shown only to the
+// player who just signed in. Nothing is saved and no sign-in token is made.
+async function peekPage(bearer, who, to) {
+  const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const get = async url => {
+    try {
+      const res = await fetch(url.href, { headers: { Authorization: `Bearer ${bearer}` } });
+      let data = null;
+      try { data = await res.json(); } catch { /* not JSON */ }
+      return { status: res.status, data };
+    } catch { return { status: 'no answer', data: null }; }
+  };
+  const regions = await Promise.all(REGIONS.map(async region => {
+    const r = await get(new URL(`https://${region}.api.blizzard.com/profile/user/wow?namespace=profile-forever-${region}&locale=en_US`));
+    const chars = r.status === 200 && r.data ? (r.data.wow_accounts || []).flatMap(a => (a && a.characters) || []) : [];
+    return { region, status: r.status, chars };
+  }));
+  const all = regions.flatMap(r => r.chars.map(c => ({ region: r.region, c }))).slice(0, 16);
+  const talents = await Promise.all(all.map(async ({ region, c }) => {
+    const link = blizzardUrl(c && (c.character && c.character.href || c.key && c.key.href), region, '/profile/wow/character/');
+    if (!link) return { status: 'no link', data: null };
+    link.pathname += '/specializations';
+    return get(link);
+  }));
+  const pick = v => v && typeof v === 'object' ? (v.name || v.type || v.slug || '') : v;
+  // which game a character belongs to, from the namespace on Blizzard's own link to it: only profile-forever-* is Forever
+  const game = c => { try { return new URL(c.character && c.character.href || c.key && c.key.href).searchParams.get('namespace') || '?'; } catch { return '?'; } };
+  const trees = d => {
+    if (!d) return '';
+    const groups = d.specialization_groups || (d.specializations ? [{ specializations: d.specializations }] : []);
+    return groups.map(g => (g.specializations || []).map(x => `${pick(x.specialization_name || x.specialization || x.name)} ${x.spent_points != null ? x.spent_points : ''}`.trim()).join(' / ')
+      + (g.is_active ? ' (active)' : '')).filter(Boolean).join('; ') || Object.keys(d).filter(k => k !== '_links').join(', ');
+  };
+  const cut = v => esc(JSON.stringify(v, null, 1).slice(0, 2500));
+  const rows = all.map(({ region, c }, n) => `<tr><td>${esc(c.name)}</td><td>${esc(region)}</td><td>${esc(c.level)}</td><td>${esc(pick(c.playable_race))}</td>
+    <td>${esc(pick(c.playable_class))}</td><td>${esc(pick(c.faction))}</td><td>${esc(pick(c.realm))}</td><td>${esc(game(c))}</td><td>${esc(talents[n].status)}: ${esc(trees(talents[n].data))}</td></tr>`).join('');
+  const html = `<h1 style="font-size:1.3rem">What Battle.net shares for WoW: Forever</h1>
+<p>Signed in as <b>${esc(who && who.battletag)}</b>. Nothing was saved; you can close this page or <a href="${esc(to)}">go back to the BiS Tracker</a>.</p>
+<p>Character lists per region: ${regions.map(r => `${esc(r.region)} ${esc(r.status)} (${r.chars.length})`).join(' · ')}</p>
+${all.length ? `<table border="1" cellpadding="4" style="border-collapse:collapse;font-size:14px"><tr><th>Name</th><th>Region</th><th>Level</th><th>Race</th><th>Class</th><th>Faction</th><th>Realm</th><th>Game</th><th>Talents</th></tr>${rows}</table>
+<h2 style="font-size:1rem">First character, as Blizzard sends it</h2><pre style="white-space:pre-wrap;font-size:12px">${cut(all[0].c)}</pre>
+<h2 style="font-size:1rem">Its talents, as Blizzard sends them</h2><pre style="white-space:pre-wrap;font-size:12px">${cut(talents[0].data)}</pre>`
+    : '<p><b>No WoW: Forever characters came back.</b></p>'}`;
+  return page(200, html);
 }
