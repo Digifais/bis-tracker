@@ -1468,15 +1468,21 @@
       </div>`;
     }
     const open = UI.ev && G.events.find(e => e.id === UI.ev);
-    const month = first.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+    const isNow = cal.y === now.getFullYear() && cal.m === now.getMonth();
+    // years to pick from: last year to two years ahead, wider if events (or the month shown) fall outside that
+    const ys = G.events.map(e => new Date(e.start).getFullYear()).concat(cal.y, now.getFullYear() - 1, now.getFullYear() + 2);
+    const years = []; for (let y = Math.min(...ys); y <= Math.max(...ys); y++) years.push(y);
+    const months = Array.from({ length: 12 }, (_, m) => new Date(2000, m, 1).toLocaleDateString('en-GB', { month: 'long' }));
     return `<div class="calwrap">
       <section class="frame cal">
         <div class="frame-title">Guild calendar<small>Times are in your own time zone</small></div>
         <div class="calbar">
-          <button class="btn dark sm" data-act="calmove" data-d="-1" aria-label="Previous month">‹</button>
-          <b class="calmonth">${esc(month)}</b>
-          <button class="btn dark sm" data-act="calmove" data-d="1" aria-label="Next month">›</button>
-          ${cal.y !== now.getFullYear() || cal.m !== now.getMonth() ? '<button class="btn dark sm" data-act="caltoday">Today</button>' : ''}
+          <button class="btn dark sm calnav" data-act="calmove" data-d="-1" aria-label="Previous month" title="Previous month (← key)">‹</button>
+          <select class="calsel" data-bind="calm" aria-label="Month">${months.map((n, m) => `<option value="${m}" ${m === cal.m ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
+          <select class="calsel" data-bind="caly" aria-label="Year">${years.map(y => `<option value="${y}" ${y === cal.y ? 'selected' : ''}>${y}</option>`).join('')}</select>
+          <button class="btn dark sm calnav" data-act="calmove" data-d="1" aria-label="Next month" title="Next month (→ key)">›</button>
+          <span class="calbreak"></span>
+          <button class="btn dark sm" data-act="caltoday" ${isNow ? 'disabled' : ''} title="Back to this month">Today</button>
           <span class="spacer"></span>
           ${G.officer ? '<button class="btn sm" data-act="evnew" aria-label="New event">＋ New<span class="wide-only"> event</span></button>' : ''}
         </div>
@@ -2117,6 +2123,11 @@
       case 'weapon2': if (rawC().spec2) { rawC().weapon2 = t.value === '1h' ? '1h' : '2h'; UI.slot = 'head'; commit(); } break;
       case 'race': if (RACES[t.value]) { C.race = t.value; commit(); } break;
       case 'gfilter': UI.gfilter = t.value; render(); break;
+      case 'calm': case 'caly': {
+        const c = UI.cal || monthOf(Date.now()), v = parseInt(t.value, 10);
+        if (Number.isInteger(v)) { UI.cal = t.dataset.bind === 'calm' ? { y: c.y, m: v % 12 } : { y: v, m: c.m }; render(); }
+        break;
+      }
       default: break;
     }
   });
@@ -2125,6 +2136,20 @@
     if (e.target.dataset.ifind != null) { clearPick(e.target.form); drawFind(e.target.form, { typing: true }); }
     if (e.target.name === 'title' && e.target.form && e.target.form.dataset.form === 'event') evTitleChanged(e.target.form); // picking a suggestion
   });
+  const calShift = d => { if (!app.querySelector('.calgrid')) return false; actions.calmove({ dataset: { d } }); return true; };
+  document.addEventListener('keydown', e => {
+    if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.target.closest && e.target.closest('input, select, textarea, [contenteditable]')) return; // the arrows move the caret there
+    if (calShift(e.key === 'ArrowLeft' ? -1 : 1)) e.preventDefault();
+  });
+  let calTouch = null;
+  app.addEventListener('touchstart', e => { calTouch = e.touches.length === 1 && e.target.closest('.calgrid') ? [e.touches[0].clientX, e.touches[0].clientY] : null; }, { passive: true });
+  app.addEventListener('touchend', e => {
+    if (!calTouch || !e.changedTouches.length) return;
+    const dx = e.changedTouches[0].clientX - calTouch[0], dy = e.changedTouches[0].clientY - calTouch[1];
+    calTouch = null;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) calShift(dx < 0 ? 1 : -1); // swipe left: next month
+  }, { passive: true });
   app.addEventListener('keydown', e => {
     if (e.key === 'Enter' && e.target.dataset.bind === 'charName') { e.preventDefault(); e.target.blur(); } // a name has no line breaks
     if (e.key === 'Enter' && e.target.dataset.ifind != null && !e.target.form.elements.wh.value) {

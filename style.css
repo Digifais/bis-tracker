@@ -701,7 +701,15 @@ footer.foot .fan { display: inline-block; max-width: 46rem; margin-top: 0.25rem;
 .calwrap section.frame { padding: 0 1rem 1rem; }
 .calside section.frame > p { color: #cfc5ad; }
 .calbar { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.625rem; }
-.calbar .calmonth { font: 700 1.125rem 'Cinzel', serif; color: var(--gold); min-width: 10.625rem; text-align: center; }
+.calbar .calsel { width: auto; font: 700 1rem 'Cinzel', serif; color: var(--gold); padding: 0.25rem 0.5rem; cursor: pointer; }
+.calbar .calsel[data-bind="calm"] { min-width: 8.75rem; }
+.calbar .calnav { min-width: 2rem; }
+.calbreak { display: none; }
+@media (max-width: 720px) {
+  .calbar .calsel { font-size: 0.9375rem; }
+  .calbar .calsel[data-bind="calm"] { min-width: 0; flex: 1; }
+  .calbreak { display: block; flex-basis: 100%; height: 0; } /* phone: arrows and pickers on one row, Today and New below */
+}
 .calbar .spacer, .evtools .spacer { flex: 1; }
 .calgrid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.1875rem; }
 .cdow { text-align: center; font: 700 0.75rem 'Alegreya SC', serif; color: var(--muted); padding: 2px 0 0.25rem; }
