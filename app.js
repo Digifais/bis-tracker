@@ -1139,7 +1139,7 @@
         <label>Length<select name="dur">${durs.map(m => `<option value="${m}" ${v.dur === m ? 'selected' : ''}>${m % 60 ? (m / 60).toFixed(1) : m / 60} hours</option>`).join('')}</select></label>
         ${e ? '<span></span>' : `<label>Repeat<select name="repeat"><option value="1">Just once</option>${[2, 3, 4, 6, 8, 12].map(n => `<option value="${n}">Weekly, ${n} times</option>`).join('')}</select></label>`}
         <label class="full">Notes<textarea name="notes" maxlength="1000" placeholder="Optional: where to meet, what to bring, loot rules…">${esc(v.notes)}</textarea></label>
-        <label class="full check"><input type="checkbox" name="signup" ${v.signup ? 'checked' : ''}> Members sign up for this event</label>
+        <label class="full tickrow"><input type="checkbox" name="signup" ${v.signup ? 'checked' : ''}> Members sign up for this event</label>
         <label>Group size<select name="size">${sizes.map(n => `<option value="${n}" ${v.size === n ? 'selected' : ''}>${n ? `${n} players` : 'No limit'}</option>`).join('')}</select></label>
         <span></span>
         <label>Tanks needed<input type="number" name="tanks" min="0" max="20" value="${Number(v.tanks) || 0}"></label>

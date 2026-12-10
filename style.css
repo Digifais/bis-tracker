@@ -716,7 +716,18 @@ footer.foot .fan { display: inline-block; margin-top: 4px; font-size: 12px; colo
 .chip.bench { color: var(--muted); }
 .sub-h small { color: var(--muted); font-size: 13px; }
 .noans { margin: 0; color: var(--muted); font-size: 14px; }
-.addform .check { flex-direction: row; align-items: center; gap: 8px; font: 500 15px 'Alegreya', serif; color: var(--ink); }
+/* A real checkbox drawn like the app's tick boxes (.check) */
+.addform .tickrow { flex-direction: row; align-items: center; gap: 10px; padding: 2px 0; font: 500 15px 'Alegreya', serif; color: var(--ink); cursor: pointer; }
+.tickrow input[type=checkbox] {
+  appearance: none; -webkit-appearance: none; margin: 0; flex: none; cursor: pointer;
+  width: 24px; height: 24px; display: grid; place-items: center;
+  border: 1px solid #000; border-radius: 3px;
+  background: linear-gradient(180deg, #2a2219, #0d0a07);
+  box-shadow: 0 0 0 1px var(--gold-dim), inset 0 2px 4px rgba(0,0,0,.8);
+}
+.tickrow input[type=checkbox]::after { content: '✓'; font: 900 18px/1 'Alegreya', serif; color: transparent; }
+.tickrow input[type=checkbox]:checked::after { color: var(--gold); text-shadow: 0 0 6px rgba(255, 209, 0, .7), 0 1px 0 #000; }
+.tickrow:hover input[type=checkbox] { box-shadow: 0 0 0 1px var(--gold), 0 0 8px rgba(255, 209, 0, .35), inset 0 2px 4px rgba(0,0,0,.8); }
 .parchment .countdown.none { font-size: clamp(24px, 4vw, 32px); color: #6b4a22; }
 .parchment .linkbtn { color: #6b1a05; }
 @media (max-width: 1020px) { .calwrap { grid-template-columns: 1fr; } }
