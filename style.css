@@ -539,20 +539,14 @@ footer.foot a { color: #b8a77e; }
 .bnetbar .fineprint, .bneterr { flex-basis: 100%; margin: 0; }
 .bneterr { color: #ffb3a8; font-size: 0.875rem; }
 .bneterr a { color: var(--gold); }
-.worn { margin-top: 0.75rem; }
-.worn-title { font: 700 0.9375rem 'Alegreya SC', serif; color: var(--gold); margin-bottom: 0.375rem; }
-.worn-title small { display: block; font: 500 0.75rem 'Alegreya', serif; color: var(--muted); }
-.wornlist { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 1.25rem; }
-.wornlist li { display: flex; align-items: center; gap: 0.625rem; min-width: 0; padding: 0.3125rem 0; border-bottom: 1px solid rgba(107, 85, 50, .18); font-size: 0.875rem; line-height: 1.25; }
-.wornlist .wicon { flex: none; width: 2rem; height: 2rem; }
-.wslot { font: 700 0.6875rem 'Alegreya SC', serif; color: var(--muted); }
-.wname { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.wname a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
-.wname a:hover { text-decoration: underline; }
-.wench { font-size: 0.75rem; color: #7fd4ff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wornlist .rank { flex: none; }
-.wnot { flex: none; font-size: 0.75rem; color: #6f6656; }
-@media (max-width: 720px) { .wornlist { grid-template-columns: 1fr; } }
+/* the slots once you've synced: the guide's grade for what you wear, and an enchant mark */
+.dgrade { font-style: normal; font-size: 0.625rem; letter-spacing: .03em; }
+.dgrade.r-bis { color: var(--q5); } .dgrade.r-great { color: var(--q4); } .dgrade.r-good { color: var(--q3); }
+.dgrade.r-option, .dgrade.r-sit { color: var(--q2); } .dgrade.off { color: #6f6656; text-transform: none; letter-spacing: 0; font-family: 'Alegreya', serif; font-weight: 500; }
+.dench { font-style: normal; color: #7fd4ff; }
+.legend .lnote { flex-basis: 100%; font-style: italic; color: var(--muted); }
+.wornnote a { text-decoration: none; }
+.whproxy { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .rules-line { display: inline-block; margin-top: 0.25rem; font: 500 0.8438rem 'Alegreya SC', serif; color: #c9b98f; }
 .rules-line a, .rules-link { color: var(--gold); }
 .frame-title small .rules-link { text-decoration: none; border-bottom: 1px dotted rgba(255, 209, 0, .5); }

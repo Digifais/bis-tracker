@@ -306,7 +306,9 @@
   function allSlotInfo(c = C) { return Object.fromEntries(activeSlots(c).map(s => [s.key, slotInfo(s.key, c)])); }
 
   function itemStatus(it, inf) {
-    if (inf.equipped.includes(it)) return ['equipped', 'Equipped'];
+    const worn = wornIds();
+    if (worn && worn.has(whOf(it))) return ['equipped', 'Wearing'];
+    if (!worn && inf.equipped.includes(it)) return ['equipped', 'Equipped'];
     if (inf.has(it)) return ['bags', 'In bags'];
     if (isExcluded(it)) return ['excluded', RULE_BY_KEY[it.cat].short];
     if (isSkipped(it)) return ['skipped', 'Skipped'];
@@ -675,7 +677,57 @@
   }
 
   /* ================= character view ================= */
+  // Once a character has synced with Battle.net, its slots show what it wears in the game (null: that slot is empty in
+  // the game). Before that, undefined: the slots show the best items you ticked.
+  const whOf = it => Number(it.custom ? it.wh : it.id);
+  function wornFor(key, idx) {
+    const w = rawC().worn;
+    if (!w) return undefined;
+    const k = key === 'twohand' ? 'mainhand' : key;
+    const type = BNET_SLOTS.filter(x => x[2] === k).map(x => x[0])[idx];
+    return w.items.find(x => x.slot === type) || null;
+  }
+  const guideByWh = id => allItems(C).find(it => whOf(it) === id) || null;
+  // the names of the enchants the guides list, by their effect id (what Battle.net reports)
+  const enchName = id => {
+    for (const [k, eff] of Object.entries(SIM_ENCHANTS)) {
+      const [type, n] = k.split(':'), m = (META[type] || {})[n];
+      if (eff === id && m && m.n) return m.n.replace(/^Enchant [^-]+ - /, '');
+    }
+    return '';
+  };
+  const wornIds = () => { const w = rawC().worn; return w ? new Set(w.items.map(x => x.id)) : null; };
+  function wornSlot(inf, idx, side, x) {
+    const s = SLOT_BY_KEY[inf.key];
+    const base = slotName(inf.key);
+    const label = s.cap > 1 ? `${base.replace(/s$/, '')} ${idx + 1}` : base;
+    const gi = x && guideByWh(x.id);
+    const meta = x ? META.item[x.id] || {} : {};
+    const q = gi ? quality(gi) : meta.q ?? (x && x.q) ?? 1;
+    const name = gi ? gi.name : meta.n || (x && x.name) || '';
+    const img = !x ? ICON('inventoryslot_' + s.icon) : gi ? ICON(iconOf(gi)) : ICON(meta.i || 'inventoryslot_' + s.icon);
+    // is it good enough? Two-slot items are compared best-first, so the order you wear them in doesn't matter
+    const v = y => { const g = y && guideByWh(y.id); return g ? rankV(g) : 0; };
+    let pos = idx;
+    if (s.cap > 1) { const both = [0, 1].map(i => v(wornFor(inf.key, i))); pos = both[idx] > both[1 - idx] || (both[idx] === both[1 - idx] && idx === 0) ? 0 : 1; }
+    const target = inf.target[pos], goal = goalOf(C);
+    const done = target === undefined || v(x) >= Math.min(target, goal.v);
+    const better = !done && inf.equipped.find(it => rankV(it) > v(x) && !(wornIds() || new Set()).has(whOf(it)));
+    const pip = done
+      ? `<i class="pip ok" title="${target !== undefined && v(x) < target ? `${esc(goal.label)}: counts for your goal` : 'Best you can get'}">✓</i>`
+      : `<i class="pip up" title="${better ? `Upgrade available: you have ${esc(better.name)}` : 'Upgrade available'}">▲</i>`;
+    const grade = !x ? '' : gi ? ` <i class="dgrade ${(RANKS[gi.r] || RANKS.Option).cls}">${esc((RANKS[gi.r] || RANKS.Option).label)}</i>` : ' <i class="dgrade off" title="Not on your guide\'s list">off list</i>';
+    const tip = x ? ` data-wh-item="${x.id}"` : '';
+    return `<button class="dslot ${side} ${UI.slot === inf.key ? 'sel' : ''}" data-act="slot" data-slot="${inf.key}" aria-label="${esc(label)}${x ? `: ${esc(name)}` : ''}">
+      <span class="slot ${x ? 'q' + q : 'empty'}"><img src="${img}" alt="">${pip}</span>
+      <span class="dtext"><span class="dlabel">${esc(label)}${x && x.ench ? ` <i class="dench" title="Enchanted${enchName(x.ench) ? `: ${esc(enchName(x.ench))}` : ''}">✦</i>` : ''}${grade}</span>
+        ${x ? `<span class="dname q${q}"${tip}>${esc(name)}</span>` : '<span class="dname none">Nothing equipped</span>'}
+      </span>
+    </button>`;
+  }
   function dollSlot(inf, idx, side) {
+    const worn = wornFor(inf.key, idx);
+    if (worn !== undefined) return wornSlot(inf, idx, side, worn);
     const s = SLOT_BY_KEY[inf.key];
     const it = inf.equipped[idx];
     const base = slotName(inf.key);
@@ -688,7 +740,7 @@
     return `<button class="dslot ${side} ${UI.slot === inf.key ? 'sel' : ''}" data-act="slot" data-slot="${inf.key}" aria-label="${esc(label)}">
       <span class="slot ${it ? 'q' + quality(it) : 'empty'}"><img src="${img}" alt="">${pip}</span>
       <span class="dtext"><span class="dlabel">${esc(label)}</span>
-        ${it ? `<span class="dname q${quality(it)}">${esc(it.name)}</span>` : `<span class="dname none">${none}</span>`}
+        ${it ? `<span class="dname q${quality(it)}"${linkOf(it) ? ` data-wh-item="${esc(it.custom ? it.wh : it.id)}"` : ''}>${esc(it.name)}</span>` : `<span class="dname none">${none}</span>`}
       </span>
     </button>`;
   }
@@ -708,11 +760,11 @@
         <div class="doll">
           <div class="col left">${left.map(k => dollSlot(infos[k], 0, 'left')).join('')}</div>
           <div class="doll-center">
-            <div class="stat"><b>${p.done}/${p.total}</b><span>${goalOf(C).key === 'best' ? 'Slots at best' : `Slots at ${esc(goalOf(C).short)}`}</span></div>
+            <div class="stat"><b>${p.done}/${p.total}</b><span${rawC().worn ? ' title="Counts the gear you ticked, in your bags too. The slots show what you wear."' : ''}>${goalOf(C).key === 'best' ? 'Slots at best' : `Slots at ${esc(goalOf(C).short)}`}${rawC().worn ? '<br>with your bags' : ''}</span></div>
             <div class="stat"><b>${p.ups}</b><span>Upgrades to chase</span></div>
             ${C.rules.reals || !realsNeed ? '' : `<div class="stat"><b>${C.reals}/${realsNeed}</b><span>Undermine Reals</span></div>`}
             <div class="stat next"><b>${top ? esc(top.inst.name) : 'All done!'}</b><span>${top ? `Best next run · ${plural(top.ups, 'upgrade')}` : 'Nothing left to farm'}</span></div>
-            <div class="legend"><span><i class="pip ok">✓</i>Best you can get</span><span><i class="pip up">▲</i>Upgrade available</span></div>
+            <div class="legend"><span><i class="pip ok">✓</i>Best you can get</span><span><i class="pip up">▲</i>Upgrade available</span>${rawC().worn ? '<span class="lnote">Showing what you wear in the game</span>' : ''}</div>
           </div>
           <div class="col right">${right.map(k => dollSlot(infos[k], 0, 'right')).join('')}
             ${dollSlot(infos.ring, 0, 'right')}${dollSlot(infos.ring, 1, 'right')}
@@ -720,7 +772,7 @@
           </div>
           <div class="doll-bottom">
             ${twoH ? dollSlot(infos.twohand, 0, '') : dollSlot(infos.mainhand, 0, '')}
-            ${twoH ? `<div class="dslot ghost" title="Off hand is locked: you use a two-hander. Change it under Settings.">
+            ${twoH && !wornFor('offhand', 0) ? `<div class="dslot ghost" title="Off hand is locked: you use a two-hander. Change it under Settings.">
               <span class="slot ${wpn ? 'q' + quality(wpn) : 'empty'}"><img src="${wpn ? ICON(iconOf(wpn)) : ICON('inventoryslot_offhand')}" alt=""></span>
               <span class="dtext"><span class="dlabel">Off Hand</span><span class="dname none">Two-hander</span></span>
             </div>` : dollSlot(infos.offhand, 0, '')}
@@ -728,7 +780,6 @@
           </div>
         </div>
         ${bnetBar()}
-        ${wornList()}
       </section>
       ${renderSlotPanel(infos[UI.slot])}
     </div>`;
@@ -764,7 +815,11 @@
     const verdict = allDone
       ? `<span class="verdict ok">✓ Best you can get</span>`
       : `<span class="verdict up">▲ ${plural(inf.upgrades.length, 'upgrade')} to chase</span>`;
-    const capNote = inf.cap > 1 ? `You wear two, so the two best items you own are equipped. ` : '';
+    const worn = rawC().worn;
+    const capNote = inf.cap > 1 && !worn ? `You wear two, so the two best items you own are equipped. ` : '';
+    // what you wear here in the game that isn't on the list
+    const offList = !worn ? [] : [0, 1].slice(0, inf.cap).map(i => wornFor(inf.key, i)).filter(x => x && !guideByWh(x.id));
+    const offNote = offList.map(x => { const m = META.item[x.id] || {}; return `<a class="q${m.q ?? x.q ?? 1}" href="${WOWHEAD}/item=${x.id}" target="_blank" rel="noopener">${esc(m.n || x.name)}</a>`; });
     let hint = `${capNote}Tick ✓ when you get an item, ★ to put it on your wishlist for the guild. Hover a name for the Wowhead tooltip.`;
     const betterHidden = excluded.filter(i => rankV(i) > inf.worst);
     if (allDone && betterHidden.length) {
@@ -774,6 +829,7 @@
     <section class="frame" style="padding:0 1rem 1rem">
       <div class="frame-title">${esc(name)}<small>From the Wowhead ${esc(specLabel(C.cls, C.spec))} ${esc(CLASSES[C.cls].name)} guide</small></div>
       <div class="panel-head"><h2>${esc(name)}</h2>${verdict}</div>
+      ${offNote.length ? `<p class="hint wornnote">In the game you wear ${offNote.join(' and ')} here, which ${offNote.length > 1 ? "aren't" : "isn't"} on your guide's list.</p>` : ''}
       <p class="hint">${hint}</p>
       ${main.map(it => itemRow(it, inf)).join('') || '<p class="empty-note">The guide lists nothing for this slot. Add your own item below if you like.</p>'}
       ${excluded.length ? `<details class="fold" data-fold="hidden" ${UI.folds.has('hidden') ? 'open' : ''}><summary>Hidden by your rules: ${esc(catsIn(excluded).join(' / '))} (${excluded.length})</summary><div>
@@ -989,33 +1045,6 @@
       <span class="muted">${esc(bnetName(c))} · <a href="#settings" data-act="tab" data-tab="settings" class="rules-link" title="Change the region under Settings &amp; Sync">${esc(BNET_REGIONS[c.region])}</a>${w && w.at ? ` · synced ${ago(w.at)}` : ''}</span>
       ${UI.bnetErr ? `<p class="bneterr" role="alert">${UI.bnetErr}</p>`
         : w ? '' : '<p class="fineprint">Ticks the gear you wear in the game. Your profile has to be shared: in your Battle.net account settings, under <b>Privacy</b>, turn on <b>Community Sites and Apps</b>.</p>'}
-    </div>`;
-  }
-  // Everything the character wore at the last sync, with Wowhead tooltips (enchant included) and how the guide grades it.
-  function wornList() {
-    const c = rawC(), w = c.worn;
-    if (!w || !w.items.length) return '';
-    const byWh = new Map();
-    for (const it of allItems(C)) { const wh = Number(it.custom ? it.wh : it.id); if (wh && !byWh.has(wh)) byWh.set(wh, it); }
-    const enchName = {};
-    for (const [k, eff] of Object.entries(SIM_ENCHANTS)) { const [type, id] = k.split(':'); const m = (META[type] || {})[id]; if (m && m.n) enchName[eff] = m.n.replace(/^Enchant [^-]+ - /, ''); }
-    const rows = BNET_SLOTS.map(([type, label, key]) => {
-      const x = w.items.find(i => i.slot === type);
-      if (!x) return '';
-      const it = byWh.get(x.id), meta = META.item[x.id] || {};
-      const q = meta.q ?? x.q ?? 1;
-      const grade = it ? `<span class="rank ${(RANKS[it.r] || RANKS.Option).cls}">${esc((RANKS[it.r] || RANKS.Option).label)}</span>` : '<span class="wnot">Not on your list</span>';
-      // an icon we know (the guide's items), else the empty slot's; hovering the name shows Wowhead's tooltip either way
-      const img = ICON(meta.i || 'inventoryslot_' + SLOT_BY_KEY[key].icon, 'medium');
-      return `<li><span class="slot wicon q${q}"><img src="${img}" alt="" loading="lazy"></span>
-        <span class="wname"><span class="wslot">${esc(label)}</span>
-          <a class="q${q}" href="${WOWHEAD}/item=${x.id}" target="_blank" rel="noopener"${x.ench ? ` data-wowhead="ench=${x.ench}"` : ''}>${esc(meta.n || x.name || `Item #${x.id}`)}</a>
-          ${x.ench ? `<span class="wench" title="Enchanted">✦ ${esc(enchName[x.ench] || 'Enchanted')}</span>` : ''}</span>
-        ${grade}</li>`;
-    }).join('');
-    return `<div class="worn">
-      <div class="worn-title">Wearing in the game <small>${plural(w.items.length, 'item')} · from Battle.net${w.at ? `, ${ago(w.at)}` : ''} · grades from your ${esc(specLabel(C.cls, C.spec))} ${esc(CLASSES[C.cls].name)} guide</small></div>
-      <ul class="wornlist">${rows}</ul>
     </div>`;
   }
   // Ask the worker what the character wears, and tick it. Sync only adds: it never unticks what you have.
@@ -2005,6 +2034,25 @@
     const fn = actions[b.dataset.act];
     if (fn) { e.preventDefault(); fn(b, e); }
   });
+
+  const whProxy = document.createElement('a');
+  whProxy.setAttribute('aria-hidden', 'true'); whProxy.tabIndex = -1; whProxy.className = 'whproxy';
+  document.body.append(whProxy);
+  let whOn = null;
+  const whHide = () => { if (whOn) { whOn = null; whProxy.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })); } };
+  app.addEventListener('pointerover', e => {
+    const el = e.pointerType === 'mouse' && e.target.closest('[data-wh-item]');
+    if (!el || el === whOn || !window.WH || !WH.Tooltips || !WH.Tooltips.triggerTooltip) return;
+    whHide();
+    whProxy.href = `${WOWHEAD}/item=${el.dataset.whItem}`;
+    whOn = el;
+    const r = el.getBoundingClientRect(); // Wowhead puts the tooltip next to the link, so the link goes where the name is
+    Object.assign(whProxy.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+    WH.Tooltips.triggerTooltip(whProxy, { target: whProxy, clientX: e.clientX, clientY: e.clientY, pageX: e.pageX, pageY: e.pageY });
+  });
+  app.addEventListener('pointermove', e => { if (whOn) whProxy.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: e.clientX, clientY: e.clientY })); });
+  app.addEventListener('pointerout', e => { if (whOn && !whOn.contains(e.relatedTarget)) whHide(); });
+  app.addEventListener('click', whHide, true); // a click re-draws the page, so the name under the mouse goes away
 
   app.addEventListener('change', e => {
     const t = e.target;
