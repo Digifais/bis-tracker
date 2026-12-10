@@ -263,18 +263,36 @@ def item_faction(name, tooltip):
     return None
 
 
+WEAPON_SLOTS = ('mainhand', 'offhand', 'twohand', 'ranged')
+
+
+def sub_section(base, label):
+    """An h4 inside a weapon section can name the slot of the tables under it
+    (Survival Hunter: "Weapons" holds "One-Handed Weapons", "Offhands" and "Two-Handed Weapons")."""
+    s = label.lower()
+    if section_slot(base) not in WEAPON_SLOTS or section_slot(label) not in WEAPON_SLOTS:
+        return base
+    if re.search(r'main[ -]?hand', s) and 'off' in s:  # one table for both hands: the item decides
+        return base
+    return label
+
+
 def tables(md):
-    """Yield (section, enchant_ids, rows) for every ranked table under an h3."""
-    parts = re.split(r'(\[h[23][^\]]*\].*?\[/h[23]\])', md, flags=re.S)
-    section = None
+    """Yield (section, enchant_ids, rows) for every ranked table under an h3 (or a slot-naming h4 in a weapon section)."""
+    parts = re.split(r'(\[h[234][^\]]*\].*?\[/h[234]\])', md, flags=re.S)
+    base = section = None
+    ench = []
     for part in parts:
-        h = re.match(r'\[h([23])(?:[^\]]*?toc="([^"]*)")?[^\]]*\](.*?)\[/h[23]\]', part, flags=re.S)
+        h = re.match(r'\[h([234])(?:[^\]]*?toc="([^"]*)")?[^\]]*\](.*?)\[/h[234]\]', part, flags=re.S)
         if h:
-            section = None if h.group(1) == '2' else (h.group(2) or strip(h.group(3)))
+            if h.group(1) == '4':
+                if base: section = sub_section(base, strip(h.group(3)))
+            else:
+                base = section = None if h.group(1) == '2' else (h.group(2) or strip(h.group(3)))
+                ench = []
             continue
         if not section:
             continue
-        ench = []
         for q in re.findall(r'\[quote[^\]]*\](.*?)\[/quote\]', part, flags=re.S):
             if 'enchant' in q.lower():
                 ench += [('item', i) for i in ids('item', q)] + [('spell', i) for i in ids('spell', q)]
@@ -291,7 +309,7 @@ def tables(md):
 def section_slot(section):
     s = section.lower()
     if 'off' in s or 'shield' in s: return 'offhand'
-    if re.search(r'\b(1h|2h|weapons?|main ?hand|dagger|wand|ranged|idols?|librams?|relics?|totems?)\b', s):
+    if re.search(r'\b(1h|2h|weapons?|main[ -]?hand|dagger|wand|ranged|idols?|librams?|relics?|totems?)\b', s):
         if '2h' in s or 'two' in s: return 'twohand'
         if re.search(r'wand|ranged|idol|libram|relic|totem', s): return 'ranged'
         return 'mainhand'
