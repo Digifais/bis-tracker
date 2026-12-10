@@ -23,8 +23,8 @@
    margin on the left (100vw - 100% = the scroll bar's width, 0 for hidden scroll bars) keeps everything centered
    in the same spot, so switching between short and long pages doesn't jump sideways. */
 /* Sizes are in rem: one base size scales the whole page. 16px up to 1600px wide (laptops, 1080p), then it grows with
-   the window: 20px at 2560px (a 27" 1440p screen), at most 22px (4K at 100%). Borders stay in px. */
-html { font-size: clamp(100%, 0.4167vw + 9.333px, 137.5%); -webkit-text-size-adjust: 100%; margin-left: calc(100vw - 100%); scrollbar-color: var(--bronze) var(--panel); }
+   the window: 18px at 2560px (a 27" 1440p screen), at most 20px (from 3520px, 4K at 100%). Borders stay in px. */
+html { font-size: clamp(100%, 0.2083vw + 12.667px, 125%); -webkit-text-size-adjust: 100%; margin-left: calc(100vw - 100%); scrollbar-color: var(--bronze) var(--panel); }
 body {
   margin: 0;
   min-height: 100vh;
