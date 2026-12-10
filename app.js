@@ -350,9 +350,12 @@
   const onMyList = (id, key) => slotInfo(key).items.some(i => sameId(i.custom ? i.wh : i.id, id));
   function hitBtn(x, key, sub) {
     const mine = onMyList(x.id, key);
-    return `<button type="button" class="ihit" data-act="ipick" data-id="${esc(x.id)}" data-n="${esc(x.n)}" data-q="${esc(x.q)}" data-i="${esc(x.i || '')}" ${mine ? 'disabled' : ''}>
+    // a Wowhead link, so the tooltip script shows the item on hover; a click picks it (the click handler stops the link).
+    // data-has-wh-touch-event: on phones the script would turn the first tap into "show tooltip", so a tap picks instead.
+    return `<a class="ihit" href="${WOWHEAD}/item=${esc(x.id)}" target="_blank" rel="noopener" data-has-wh-touch-event="true"
+      data-act="ipick" data-id="${esc(x.id)}" data-n="${esc(x.n)}" data-q="${esc(x.q)}" data-i="${esc(x.i || '')}" ${mine ? 'aria-disabled="true"' : ''}>
       <span class="slot q${x.q}"><img src="${ICON(x.i || 'inv_misc_questionmark', 'medium')}" alt=""></span>
-      <span class="ihit-n q${x.q}">${esc(x.n)}</span><span class="ihit-s">${mine ? 'already on your list' : sub}</span></button>`;
+      <span class="ihit-n q${x.q}">${esc(x.n)}</span><span class="ihit-s">${mine ? 'already on your list' : sub}</span></a>`;
   }
   function guideSrcText(e) {
     const s = e.src || {};
@@ -367,7 +370,7 @@
     if (f.elements.wh.value) { // picked
       const q = clampInt(f.elements.q.value, 0, 7), i = f.elements.icon.value || 'inv_misc_questionmark';
       out.innerHTML = `<div class="ipicked"><span class="slot q${q}"><img src="${ICON(i, 'medium')}" alt=""></span>
-        <div><b class="q${q}">${esc(input.value)}</b><span>Wowhead item #${esc(f.elements.wh.value)}${f.dataset.warn ? ` · <b class="warn">${esc(f.dataset.warn)}</b>` : ''}</span></div>
+        <div><a class="iname q${q}" href="${WOWHEAD}/item=${esc(f.elements.wh.value)}" target="_blank" rel="noopener">${esc(input.value)}</a><span>Wowhead item #${esc(f.elements.wh.value)}${f.dataset.warn ? ` · <b class="warn">${esc(f.dataset.warn)}</b>` : ''}</span></div>
         <button type="button" class="btn dark sm" data-act="iclear">Change</button></div>`;
       return;
     }
@@ -1565,7 +1568,7 @@
     },
     ipick(b) {
       const f = b.closest('form');
-      if (!f) return;
+      if (!f || b.getAttribute('aria-disabled') === 'true') return;
       const x = { id: Number(b.dataset.id), n: b.dataset.n, q: clampInt(b.dataset.q, 0, 7), i: b.dataset.i || null };
       pickItem(f, x);
       f.elements.name.focus({ preventScroll: true }); // Enter now adds it
@@ -1754,7 +1757,7 @@
     if (e.key === 'Enter' && e.target.dataset.bind === 'charName') e.target.blur();
     if (e.key === 'Enter' && e.target.dataset.ifind != null && !e.target.form.elements.wh.value) {
       // Enter takes the first match; the next Enter adds it
-      const first = e.target.form.querySelector('[data-act="ipick"]:not([disabled])');
+      const first = e.target.form.querySelector('[data-act="ipick"]:not([aria-disabled="true"])');
       if (first) { e.preventDefault(); actions.ipick(first); }
     }
   });

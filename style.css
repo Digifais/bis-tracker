@@ -748,14 +748,15 @@ footer.foot .fan { display: inline-block; margin-top: 4px; font-size: 12px; colo
   width: 100%; text-align: left; padding: 6px 10px; cursor: pointer;
   background: rgba(0, 0, 0, .35); border: 1px solid #3a342a; border-radius: 6px; color: var(--ink);
 }
-.ihit:hover:not([disabled]), .ihit:focus-visible { border-color: var(--gold-dim); background: rgba(255, 209, 0, .06); outline: none; }
-.ihit[disabled] { cursor: default; opacity: .55; }
+.ihit, .ihit:hover { text-decoration: none; color: var(--ink); }
+.ihit:hover:not([aria-disabled="true"]), .ihit:focus-visible { border-color: var(--gold-dim); background: rgba(255, 209, 0, .06); outline: none; }
+.ihit[aria-disabled="true"] { cursor: default; opacity: .55; }
 .ihit .slot { grid-row: 1 / 3; width: 28px; height: 28px; border-width: 1px; }
 .ihit-n { font: 600 15px/1.2 'Alegreya', serif; }
 .ihit-s { font: 500 12px/1.2 'Alegreya', serif; color: var(--muted); }
 .ifind-note { margin: 0; font-size: 13px; color: var(--muted); }
 .ipicked { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: 1px solid var(--gold-dim); border-radius: 6px; background: rgba(255, 209, 0, .05); }
 .ipicked .slot { width: 32px; height: 32px; border-width: 1px; }
-.ipicked > div { flex: 1; display: flex; flex-direction: column; font: 600 15px/1.25 'Alegreya', serif; }
+.ipicked > div { flex: 1; display: flex; flex-direction: column; align-items: flex-start; font: 600 15px/1.25 'Alegreya', serif; }
 .ipicked > div span { font: 500 12px 'Alegreya', serif; color: var(--muted); }
 .ipicked .warn { color: #e0a040; font-weight: 700; }
