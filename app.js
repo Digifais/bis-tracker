@@ -760,6 +760,7 @@
     <div class="char-layout">
       <section class="frame">
         <div class="frame-title">${esc(C.name)}<small>Click a slot to see your options · <a href="#settings" data-act="tab" data-tab="settings" class="rules-link">${esc(rulesSummary())}</a></small></div>
+        ${bnetBar()}
         <div class="doll">
           <div class="col left">${left.map(k => dollSlot(infos[k], 0, 'left')).join('')}</div>
           <div class="doll-center">
@@ -782,7 +783,6 @@
             ${dollSlot(infos.ranged, 0, '')}
           </div>
         </div>
-        ${bnetBar()}
       </section>
       ${renderSlotPanel(infos[UI.slot])}
     </div>`;
@@ -1044,7 +1044,7 @@
     if (!BNET_URL) return '';
     const c = rawC(), w = c.worn, busy = UI.bnet === 'busy';
     return `<div class="bnetbar">
-      <button class="btn sm" data-act="bnetsync" ${busy ? 'disabled' : ''}>${busy ? 'Syncing…' : '⟳ Sync gear from Battle.net'}</button>
+      <button class="bnetbtn ${busy ? 'busy' : ''}" data-act="bnetsync" ${busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9"/><path d="M18.6 3.2v4h-4M5.4 20.8v-4h4"/></svg>${busy ? 'Syncing…' : 'Sync gear from Battle.net'}</button>
       <span class="muted">${esc(bnetName(c))} · <a href="#settings" data-act="tab" data-tab="settings" class="rules-link" title="Change the region under Settings &amp; Sync">${esc(BNET_REGIONS[c.region])}</a>${w && w.at ? ` · synced ${ago(w.at)}` : ''}</span>
       ${UI.bnetErr ? `<p class="bneterr" role="alert">${UI.bnetErr}</p>`
         : w ? '' : '<p class="fineprint">Ticks the gear you wear in the game. Your profile has to be shared: in your Battle.net account settings, under <b>Privacy</b>, turn on <b>Community Sites and Apps</b>.</p>'}
