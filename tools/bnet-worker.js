@@ -7,7 +7,8 @@
  *   ALLOWED_ORIGINS         optional: sites allowed to use it, comma-separated (default https://digifais.github.io)
  *
  * GET /?region=eu&name=first-last  →  { name, region, items: [{ slot, id, name, quality, icon, enchants: [effect ids] }] }
- * quality is 0 (poor) to 5 (legendary); icon is the icon's file name (e.g. inv_helmet_29), or null if Blizzard has none;
+ * quality is 0 (poor) to 5 (legendary); icon is the icon as Blizzard names it: a file name (e.g. inv_helmet_29), or for WoW: Forever the icon's number
+ * (e.g. 133152, served at https://render.worldofwarcraft.com/icons/56/133152.jpg); null if Blizzard has none;
  * enchants are the permanent ones only (no weapon oils or other temporary ones).
  * Errors: 400 bad-request, 403 origin, 404 not-found (no such character, or its profile isn't shared), 502 blizzard.
  */

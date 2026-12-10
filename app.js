@@ -32,7 +32,9 @@
     + '<path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>'
     + '</svg></span>';
   const ICON = (name, size = 'large') => `https://wow.zamimg.com/images/wow/icons/${size}/${name}.jpg`;
-  const ICON_NAME = /^[a-z0-9_-]{1,80}$/; // an icon's file name, as the Battle.net sync gives it
+  const ICON_NAME = /^[a-z0-9_-]{1,80}$/; // an icon as the Battle.net sync gives it: a file name, or for WoW: Forever a number
+  // Wowhead's image server knows icons by name, Blizzard's by number (the icon's file id), in the same 56px size
+  const syncIcon = i => /^\d+$/.test(i) ? `https://render.worldofwarcraft.com/icons/56/${i}.jpg` : ICON(i);
   const SLOT_BY_KEY = Object.fromEntries(SLOTS.map(s => [s.key, s]));
   const REAL_ICON = (META.currency && META.currency[3469] && META.currency[3469].i) || 'inv_misc_coin_16';
   const CAT_OF = { craft: 'craft', boe: 'boe', pvp: 'pvp', t05: 't05', reals: 'reals' };
@@ -706,7 +708,7 @@
     const meta = x ? META.item[x.id] || {} : {};
     const q = gi ? quality(gi) : meta.q ?? (x && x.q) ?? 1;
     const name = gi ? gi.name : meta.n || (x && x.name) || '';
-    const img = ICON(!x ? 'inventoryslot_' + s.icon : gi ? iconOf(gi) : x.i || meta.i || 'inventoryslot_' + s.icon);
+    const img = !x ? ICON('inventoryslot_' + s.icon) : gi ? ICON(iconOf(gi)) : x.i ? syncIcon(x.i) : ICON(meta.i || 'inventoryslot_' + s.icon);
     // is it good enough? Two-slot items are compared best-first, so the order you wear them in doesn't matter
     const v = y => { const g = y && guideByWh(y.id); return g ? rankV(g) : 0; };
     let pos = idx;
