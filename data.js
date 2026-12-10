@@ -157,3 +157,23 @@ const CLASS_CHECKLIST = {
   rogue: ['Poisons', 'Thistle Tea'],
   warrior: ['Rage potions', 'Elixirs'],
 };
+
+/* ---------- Sim tab: WoWSims Forever (https://www.wowsims.com/forever/, open source, MIT) ---------- */
+// The sim page for each spec; specs not listed use their class's page.
+const SIM_PAGE = {
+  'warrior-arms': 'warrior/dps', 'warrior-fury': 'warrior/dps', 'warrior-protection': 'warrior/protection',
+  'paladin-holy': 'paladin/holy', 'paladin-protection': 'paladin/protection', 'paladin-retribution': 'paladin/retribution',
+  hunter: 'hunter/dps', rogue: 'rogue/dps', mage: 'mage/dps', warlock: 'warlock/dps',
+  'priest-shadow': 'priest/dps', 'priest-holy': 'priest/healer', 'priest-discipline': 'priest/healer',
+  'shaman-elemental': 'shaman/elemental', 'shaman-enhancement': 'shaman/enhancement', 'shaman-restoration': 'shaman/restoration',
+  'druid-balance': 'druid/balance', 'druid-feral-dps': 'druid/feralcat', 'druid-feral-tank': 'druid/feralbear', 'druid-restoration': 'druid/restoration',
+};
+// WoWSims' numbers for classes, races and gear slots (proto/common.proto)
+const SIM_CLASS = { warrior: 1, paladin: 2, hunter: 3, rogue: 4, priest: 5, shaman: 7, mage: 8, warlock: 9, druid: 11 };
+const SIM_RACE = { dwarf: 2, gnome: 3, human: 4, nightelf: 5, orc: 6, tauren: 7, troll: 8, undead: 9, highorder: 10, windshaper: 11 };
+const SIM_SLOT = { head: [0], neck: [1], shoulder: [2], back: [3], chest: [4], wrist: [5], hands: [6], waist: [7], legs: [8], feet: [9],
+  ring: [10, 11], trinket: [12, 13], mainhand: [14], twohand: [14], offhand: [15], ranged: [16] };
+// WoWSims' enchant IDs for the enchants the guides recommend, from its database (assets/database/db.json:
+// enchants by itemId / spellId). Regenerate with tools/sim-enchants.py when the guides' enchants change.
+const SIM_ENCHANTS = { 'item:18173': 2487, 'item:18330': 2544, 'item:252487': 8492, 'spell:13746': 884, 'spell:13948': 931, 'spell:20014': 1888, 'spell:20028': 1893, 'spell:1219580': 7662, 'spell:1220624': 7665, 'spell:1248498': 8209, 'spell:1248607': 8211, 'spell:1248805': 8217, 'spell:1249057': 8218, 'spell:1328948': 8737 };
+

@@ -177,7 +177,7 @@
 
   const [HASH_TAB, HASH_SUB] = location.hash.slice(1).split('/');
   const UI = {
-    tab: ['character', 'plan', 'raid', 'guild', 'settings'].includes(HASH_TAB) ? HASH_TAB : 'character',
+    tab: ['character', 'plan', 'raid', 'sim', 'guild', 'settings'].includes(HASH_TAB) ? HASH_TAB : 'character',
     gtab: GTABS.includes(HASH_SUB) ? HASH_SUB : GTABS[0], // Guild sub-tab
     cal: null,           // calendar month shown { y, m }; null = this month
     ev: null,            // calendar: the event that is open
@@ -286,7 +286,7 @@
     const open = items.filter(i => !has(i) && isPursuable(i, c));
     const upgrades = open.filter(i => rankV(i) > worst).sort(byRank);
     const sidegrades = worst > 0 ? open.filter(i => rankV(i) === worst).sort(byRank) : [];
-    return { key, cap, items, owned, equipped, worst, target, posDone, done: posDone.filter(Boolean).length, upgrades, sidegrades, has, second };
+    return { key, cap, items, owned, equipped, best: pool.slice(0, cap), worst, target, posDone, done: posDone.filter(Boolean).length, upgrades, sidegrades, has, second };
   }
   function allSlotInfo(c = C) { return Object.fromEntries(activeSlots(c).map(s => [s.key, slotInfo(s.key, c)])); }
 
@@ -643,6 +643,7 @@
       ['character', 'Character', ''],
       ['plan', 'Loot Plan', p.ups ? `<span class="badge">${p.ups}</span>` : ''],
       ['raid', 'Raid Prep', ''],
+      ['sim', 'Sim', ''],
       ['guild', 'Guild', guildN ? `<span class="badge" title="${pendingN ? 'Join requests and events' : 'Events'} waiting for your answer">${guildN}</span>` : ''],
       ['settings', 'Settings & Sync', ''],
     ];
@@ -837,6 +838,103 @@
         <div class="cards">${others.map(groupCard).join('')}</div>` : ''}
       ${cleared.length ? `<p class="done-list"><b>Nothing left for you in:</b> ${cleared.map(esc).join(' · ')}</p>` : ''}
     `;
+  }
+
+  /* ================= sim (WoWSims Forever, embedded) ================= */
+  // WoWSims reads its settings from a link: the hash is IndividualSimSettings (proto/ui.proto) in protobuf binary,
+  // zlib-deflated, then base64; "?i=g" applies only the gear (with enchants), so talents, race, buffs and everything
+  // else stay as you set them in WoWSims. The frame lives outside #app, so re-renders don't reload it.
+  const SIM_URL = 'https://www.wowsims.com/forever/';
+  const simPage = c => SIM_PAGE[specKey(c)] || SIM_PAGE[c.cls] || null;
+  const simKey = c => `${c.id}:${specKey(c)}`;
+  function simSlots(c, goal) {
+    const slots = Array.from({ length: 17 }, () => null);
+    const infos = allSlotInfo(c);
+    const active = activeSlots(c);
+    for (const s of active) {
+      const list = goal ? infos[s.key].best : infos[s.key].equipped;
+      SIM_SLOT[s.key].forEach((n, i) => {
+        const it = list[i];
+        const id = it && Number(it.custom ? it.wh : it.id);
+        if (id) slots[n] = { id };
+      });
+    }
+    // enchants: for your gear the ones you ticked under Raid Prep, for the goal all of the guide's
+    for (const e of enchantList(c)) {
+      const eff = SIM_ENCHANTS[`${e.type}:${e.id}`];
+      if (!eff || !active.some(s => s.key === e.key)) continue;
+      if (!goal && !c.enchants[(c.isOff ? c.spec + ':' : '') + e.key]) continue;
+      for (const n of SIM_SLOT[e.key] || []) if (slots[n]) slots[n].enchant = eff;
+    }
+    return slots;
+  }
+  async function simLink(c, slots) {
+    const varint = n => { const o = []; n = Math.floor(n); while (n > 127) { o.push((n % 128) | 128); n = Math.floor(n / 128); } o.push(n); return o; };
+    const tag = (f, w) => varint(f * 8 + w);
+    const num = (f, v) => (v ? [...tag(f, 0), ...varint(v)] : []);
+    const msg = (f, b) => [...tag(f, 2), ...varint(b.length), ...b];
+    const API_VERSION = 4; // WoWSims' current proto version (ProtoVersion in proto/common.proto)
+    const equipment = slots.flatMap(x => msg(1, x ? [...num(1, x.id), ...num(3, x.enchant)] : [])); // EquipmentSpec.items: ItemSpec { id = 1, enchant = 3 }
+    const player = [...num(1, SIM_RACE[c.race]), ...num(2, SIM_CLASS[c.cls]), ...msg(3, equipment), ...num(54, API_VERSION)]; // Player
+    const settings = [...msg(3, player), ...num(15, API_VERSION)]; // IndividualSimSettings { player = 3, api_version = 15 }
+    const z = new Uint8Array(await new Response(new Blob([new Uint8Array(settings)]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+    let bin = '';
+    for (const b of z) bin += String.fromCharCode(b);
+    return `${SIM_URL}${simPage(c)}/?i=g#${btoa(bin)}`;
+  }
+  let SIM = null;          // what the frame shows: { key, kind: 'gear' | 'goal', sig, url, frame, filled }
+  let simLoading = null;   // the key being loaded
+  let simHost = null;      // made on first use, after the page root exists
+  function simHostEl() {
+    if (!simHost) {
+      simHost = document.createElement('div');
+      simHost.id = 'simhost';
+      simHost.hidden = true;
+      document.getElementById('app').after(simHost);
+    }
+    return simHost;
+  }
+  function syncSim() {
+    const show = !!C && UI.tab === 'sim' && !!simPage(C);
+    if (simHost || show) simHostEl().hidden = !show;
+    app.classList.toggle('with-sim', show);
+    if (show && (!SIM || SIM.key !== simKey(C)) && simLoading !== simKey(C)) loadSim('gear');
+  }
+  async function loadSim(kind) {
+    const c = C, key = simKey(c);
+    const slots = simSlots(c, kind === 'goal');
+    simLoading = key;
+    let url;
+    try { url = await simLink(c, slots); } catch (e) { simLoading = null; toast(`Couldn't build the sim link: ${esc(e.message)}`); return; }
+    simLoading = null;
+    if (!C || simKey(C) !== key) return; // switched character meanwhile; syncSim loads the new one
+    const frame = document.createElement('iframe');
+    frame.className = 'simframe';
+    frame.title = 'WoWSims Forever';
+    frame.src = url;
+    if (SIM && SIM.frame) SIM.frame.remove(); // a new frame, so WoWSims reads the link again
+    simHostEl().appendChild(frame);
+    SIM = { key, kind, sig: JSON.stringify(slots), url, frame, filled: slots.filter(Boolean).length };
+    render();
+  }
+  function renderSim() {
+    if (!simPage(C)) return '<p class="hint">WoWSims has no sim for this spec.</p>';
+    const mine = SIM && SIM.key === simKey(C) ? SIM : null;
+    const changed = mine && mine.kind === 'gear' && mine.sig !== JSON.stringify(simSlots(C, false));
+    const what = !mine ? 'Loading your gear into WoWSims…'
+      : mine.kind === 'goal' ? `Showing your <b>BiS goal</b>: the best item you can get in each slot under your rules, with the guide's enchants.`
+      : `Showing <b>the gear you have</b> (${mine.filled} of ${activeSlots(C).reduce((n, s) => n + s.cap, 0)} slots), with the enchants you ticked under Raid Prep.`;
+    return `<div class="simbar">
+      <div class="simbar-text">
+        <p>${what}${changed ? ' <b class="warn">Your gear changed since. Load it again to update the sim.</b>' : ''}</p>
+        <p class="hint">Loading only replaces the gear and enchants. Set your race (${esc((RACES[C.race] || {}).name || C.race)}), talents, buffs and consumables in WoWSims once: it remembers them. Hit <b>Simulate</b> there for your DPS. Simulations by <a href="${SIM_URL}" target="_blank" rel="noopener">WoWSims</a>, open source.</p>
+      </div>
+      <div class="simbar-btns">
+        <button class="btn ${changed ? 'glow' : ''}" data-act="simload" data-kind="gear">Load my gear</button>
+        <button class="btn dark" data-act="simload" data-kind="goal">Load my BiS goal</button>
+        ${mine ? `<a class="btn dark" href="${esc(mine.url)}" target="_blank" rel="noopener" title="The same sim on wowsims.com">Open full screen ↗</a>` : ''}
+      </div>
+    </div>`;
   }
 
   /* ================= raid prep ================= */
@@ -1411,7 +1509,8 @@
 
   /* ================= render ================= */
   const app = document.getElementById('app');
-  function render() {
+  function render() { renderApp(); syncSim(); }
+  function renderApp() {
     syncCur();
     const active = document.activeElement;
     const keepBind = active && active.dataset && active.dataset.bind;
@@ -1442,6 +1541,7 @@
     if (UI.tab === 'character') body = renderCharacter(infos, p, groups);
     else if (UI.tab === 'plan') body = renderPlan(groups);
     else if (UI.tab === 'raid') body = renderRaid(p);
+    else if (UI.tab === 'sim') body = renderSim();
     else if (UI.tab === 'guild') body = renderGuild();
     else body = renderSettings();
     document.title = `${C.name} · BiS Tracker · WoW: Forever`;
@@ -1449,8 +1549,8 @@
       ${BRAND}
       ${renderHeader(p)}
       ${renderTabs(p)}
-      <main class="frame view" role="tabpanel">${body}</main>
-      <footer class="foot">Data: <a href="${esc((SPECS[specKey(C)] || {}).guide || GUIDES_URL)}" target="_blank" rel="noopener">Wowhead · ${esc(specLabel(C.cls, C.spec))} ${esc(CLASSES[C.cls].name)} BiS (WoW: Forever)</a> · Tooltips by Wowhead${FAN_NOTE}</footer>`;
+      <main class="frame view${UI.tab === 'sim' ? ' simview' : ''}" role="tabpanel">${body}</main>
+      ${UI.tab === 'sim' ? '' : `<footer class="foot">Data: <a href="${esc((SPECS[specKey(C)] || {}).guide || GUIDES_URL)}" target="_blank" rel="noopener">Wowhead · ${esc(specLabel(C.cls, C.spec))} ${esc(CLASSES[C.cls].name)} BiS (WoW: Forever)</a> · Tooltips by Wowhead${FAN_NOTE}</footer>`}`;
     if (keepBind) {
       const el = app.querySelector(`[data-bind="${keepBind}"]`);
       if (el) el.focus();
@@ -1573,6 +1673,7 @@
       commit();
       toast(C.wish[it.id] ? `★ <b class="q${quality(it)}">${esc(it.name)}</b> is on your wishlist${G.approved ? ': your guild sees it' : ''}` : `Removed from your wishlist`);
     },
+    simload(b) { loadSim(b.dataset.kind === 'goal' ? 'goal' : 'gear'); },
     ipick(b) {
       const f = b.closest('form');
       if (!f || b.getAttribute('aria-disabled') === 'true') return;

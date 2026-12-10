@@ -766,3 +766,25 @@ footer.foot .fan { display: inline-block; margin-top: 0.25rem; font-size: 0.75re
 /* Wowhead's hover tooltips: 12px text in a 320px box, scaled with the page on big screens (same as Wowhead's below 1600px) */
 .wowhead-tooltip td, .wowhead-tooltip th { font-size: 0.75rem; }
 .wowhead-tooltip.wowhead-tooltip-width-320 { width: 20rem !important; }
+
+/* ---------- Sim tab: WoWSims Forever in a frame ---------- */
+.simbar { display: flex; gap: 1rem 1.5rem; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.simbar-text { flex: 1 1 26rem; min-width: 0; }
+.simbar-text p { margin: 0 0 0.375rem; }
+.simbar-text .hint { margin: 0; }
+.simbar .warn { color: #e0a040; }
+.simbar-btns { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.btn.glow { box-shadow: 0 0 0 1px var(--gold), 0 0 0.75rem rgba(255, 196, 90, .65), inset 0 1px 0 rgba(255, 200, 150, .35); }
+.view.simview { min-height: 0; }
+.wrap.with-sim { padding-bottom: 0; }
+#simhost {
+  position: relative; width: min(100% - 2rem, 75.5rem); margin: 0.75rem auto 1.5rem;
+  background: #0e0d0b; border: 1px solid #000; border-radius: 0.25rem; box-shadow: 0 0 0 1px var(--bronze);
+}
+#simhost[hidden] { display: none; }
+/* shows until WoWSims has drawn its page over it */
+#simhost::before {
+  content: 'Loading WoWSims…'; position: absolute; top: 4rem; left: 0; right: 0; text-align: center;
+  font-family: 'Cinzel', serif; color: var(--gold); opacity: .8;
+}
+.simframe { position: relative; display: block; width: 100%; height: calc(100vh - 1.5rem); min-height: 36rem; border: 0; background: transparent; }
