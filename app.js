@@ -36,6 +36,10 @@
   const REAL_ICON = (META.currency && META.currency[3469] && META.currency[3469].i) || 'inv_misc_coin_16';
   const CAT_OF = { craft: 'craft', boe: 'boe', pvp: 'pvp', t05: 't05', reals: 'reals' };
   const RULE_BY_KEY = Object.fromEntries(RULES.map(r => [r.key, r]));
+  const GOAL_BY_KEY = Object.fromEntries(GOALS.map(g => [g.key, g]));
+  const goalOf = c => GOAL_BY_KEY[c && c.goal] || GOALS[0];
+  // the same character judged against the best you can get, whatever its goal (for the guild, so members compare)
+  const strictView = c => new Proxy(c, { get: (t, k) => (k === 'goal' ? 'best' : t[k]) });
   const STATUS_LABEL = { owner: 'Guild leader', officer: 'Officer', member: 'Member', pending: 'Waiting for approval' };
 
   // Character names in WoW: Forever have a first and a last name. firestore.rules allows the same length.
@@ -92,6 +96,7 @@
       custom: Array.isArray(s.custom) ? s.custom.filter(x => x && x.id && x.name) : [],
       showSide: !!s.showSide,
       rules: {},
+      goal: GOAL_BY_KEY[s.goal] ? s.goal : 'best',
     };
     if (!SPECS[specKey(c)]) c.spec = legacy ? 'shadow' : specsOf(cls)[0];
     if (c.weapon !== '1h' && c.weapon !== '2h') c.weapon = legacy ? '2h' : defaultWeapon(c.cls, c.spec);
@@ -284,7 +289,8 @@
     const pool = items.filter(i => has(i) || isPursuable(i, c)).sort(byRank);
     const target = pool.slice(0, cap).map(rankV);
     const posDone = [];
-    for (let i = 0; i < cap; i++) posDone.push(target[i] === undefined ? true : !!equipped[i] && rankV(equipped[i]) >= target[i]);
+    const goalV = goalOf(c).v; // a lower goal than the best you can get counts an item of that grade as done
+    for (let i = 0; i < cap; i++) posDone.push(target[i] === undefined ? true : !!equipped[i] && rankV(equipped[i]) >= Math.min(target[i], goalV));
     const open = items.filter(i => !has(i) && isPursuable(i, c));
     const upgrades = open.filter(i => rankV(i) > worst).sort(byRank);
     const sidegrades = worst > 0 ? open.filter(i => rankV(i) === worst).sort(byRank) : [];
@@ -627,9 +633,9 @@
           ${charSwitcher()}
         </div>
         <div class="sub">Level 60 ${esc(RACES[C.race].name)} <span class="cls" style="color:${classColor(C.cls)}">${esc(CLASSES[C.cls].name)}</span> · ${specSwitch()}</div>
-        <div class="xp" title="Slots where you own the best item you can get under your rules">
+        <div class="xp" title="${goalOf(C).key === 'best' ? 'Slots where you own the best item you can get under your rules' : `Slots where you own an item graded ${esc(goalOf(C).label.toLowerCase())}, or the best you can get if that is lower`}. Change what counts under Settings &amp; Sync.">
           <div class="fill" style="width:${p.pct}%"></div>
-          <div class="txt">${C.isOff ? `Off spec (${esc(specLabel(C.cls, C.spec))})` : 'Pre-raid'} BiS · ${p.done} / ${p.total} slots · ${p.pct}%</div>
+          <div class="txt">${C.isOff ? `Off spec (${esc(specLabel(C.cls, C.spec))})` : 'Pre-raid'} ${esc(goalOf(C).short)} · ${p.done} / ${p.total} slots · ${p.pct}%</div>
         </div>
       </div>
       ${G.approved && !G.wait.has('events') ? `<button class="raid" id="raidTimer" data-act="raidopen" title="Open on the guild calendar">${raidTimerHTML()}</button>` : ''}
@@ -663,7 +669,8 @@
     const base = slotName(inf.key);
     const label = s.cap > 1 ? `${base.replace(/s$/, '')} ${idx + 1}` : base;
     const done = inf.posDone[idx];
-    const pip = done ? '<i class="pip ok" title="Best you can get">✓</i>' : '<i class="pip up" title="Upgrade available">▲</i>';
+    const enough = done && it && inf.target[idx] !== undefined && rankV(it) < inf.target[idx]; // done by your goal, not the best
+    const pip = done ? `<i class="pip ok" title="${enough ? `${esc(goalOf(C).label)}: counts for your goal` : 'Best you can get'}">✓</i>` : '<i class="pip up" title="Upgrade available">▲</i>';
     const img = it ? ICON(iconOf(it)) : ICON('inventoryslot_' + s.icon);
     const none = inf.items.length ? 'Nothing from the list yet' : 'Not in the guide';
     return `<button class="dslot ${side} ${UI.slot === inf.key ? 'sel' : ''}" data-act="slot" data-slot="${inf.key}" aria-label="${esc(label)}">
@@ -689,7 +696,7 @@
         <div class="doll">
           <div class="col left">${left.map(k => dollSlot(infos[k], 0, 'left')).join('')}</div>
           <div class="doll-center">
-            <div class="stat"><b>${p.done}/${p.total}</b><span>Slots at best</span></div>
+            <div class="stat"><b>${p.done}/${p.total}</b><span>${goalOf(C).key === 'best' ? 'Slots at best' : `Slots at ${esc(goalOf(C).short)}`}</span></div>
             <div class="stat"><b>${p.ups}</b><span>Upgrades to chase</span></div>
             ${C.rules.reals || !realsNeed ? '' : `<div class="stat"><b>${C.reals}/${realsNeed}</b><span>Undermine Reals</span></div>`}
             <div class="stat next"><b>${top ? esc(top.inst.name) : 'All done!'}</b><span>${top ? `Best next run · ${plural(top.ups, 'upgrade')}` : 'Nothing left to farm'}</span></div>
@@ -966,7 +973,7 @@
         : G.approved ? 'Your officers plan raids on the guild calendar. <button class="linkbtn" data-act="raidopen">Open the calendar</button>'
         : 'Join a guild to see your next raid here.'}</div>
       <div class="ready-row">
-        <div><b>${p.pct}%</b><span>Pre-raid BiS</span></div>
+        <div><b>${p.pct}%</b><span>Pre-raid ${esc(goalOf(C).short)}</span></div>
         ${ench.length ? `<div><b>${enchDone}/${ench.length}</b><span>Enchants</span></div>` : ''}
         <div><b>${clDone}/${C.checklist.length}</b><span>Raid checklist</span></div>
       </div>
@@ -1432,6 +1439,20 @@
   }
 
   /* ================= settings ================= */
+  function goalCard() {
+    const g = goalOf(C);
+    return `<section class="frame">
+        <div class="frame-title">Goal for ${esc(C.name)}<small>What counts as done on your pre-raid bar</small></div>
+        <div role="radiogroup" aria-label="What counts as done">
+        ${GOALS.map(x => `<button class="rule" data-act="goal" data-key="${x.key}" role="radio" aria-checked="${x.key === g.key}">
+            <span class="check radio ${x.key === g.key ? 'on' : ''}">✓</span>
+            <b>${esc(x.label)}</b>
+            <small>${esc(x.desc)}</small>
+          </button>`).join('')}
+        </div>
+        <p class="fineprint" style="margin-top:0.625rem">If your rules leave nothing that good for a slot, the best you can get counts. Upgrades and the loot plan still show everything better. The guild roster always shows progress to the best you can get, so members compare the same way.</p>
+      </section>`;
+  }
   function rulesCard() {
     const items = guideItems(C);
     return `<section class="frame">
@@ -1461,7 +1482,7 @@
         const pct = o ? `${p.pct}% / ${progress(allSlotInfo(o), o).pct}%` : `${p.pct}%`;
         return `<div class="charrow ${id === L.active ? 'on' : ''}">
           <img src="${ICON(specIcon(c.cls, c.spec), 'medium')}" alt="">
-          <div><b style="color:${classColor(c.cls)}">${esc(c.name)}</b><br><span class="muted">${charLine(c)} · ${pct} BiS</span></div>
+          <div><b style="color:${classColor(c.cls)}">${esc(c.name)}</b><br><span class="muted">${charLine(c)} · ${pct} ${esc(goalOf(c).short)}</span></div>
           <span class="mact">${id === L.active ? '<span class="chip">Playing</span>' : `<button class="btn sm" data-act="pick" data-id="${esc(id)}">Switch</button>`}
             <button class="btn dark sm" data-act="delchar" data-id="${esc(id)}">Delete</button></span>
         </div>`;
@@ -1484,6 +1505,7 @@
   function renderSettings() {
     return `<div class="settings">
       ${charCard()}
+      ${goalCard()}
       ${rulesCard()}
       <section class="frame">
         <div class="frame-title">Cloud sync<small>Same characters on every computer</small></div>
@@ -1713,6 +1735,14 @@
       commit();
     },
     toggleside() { C.showSide = !C.showSide; commit(); },
+    goal(b) {
+      const g = GOAL_BY_KEY[b.dataset.key];
+      if (!g || goalOf(C).key === g.key) return;
+      const before = progress(allSlotInfo()).pct;
+      C.goal = g.key;
+      commit();
+      toast(`Goal: <b>${esc(g.label)}</b>. Your pre-raid bar: ${before}% → ${progress(allSlotInfo()).pct}%.`);
+    },
     rule(b) {
       const r = RULE_BY_KEY[b.dataset.key];
       if (!r) return;
@@ -2385,7 +2415,7 @@
   }
 
   function specNeeds(c) {
-    const infos = allSlotInfo(c);
+    const infos = allSlotInfo(strictView(c)); // upgrades don't depend on the goal; the guild's % is always to the best
     const needs = new Set();
     for (const s of activeSlots(c)) for (const it of infos[s.key].upgrades) if (!it.custom) needs.add(it.id);
     return { p: progress(infos, c), needs };

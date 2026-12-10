@@ -532,6 +532,7 @@ footer.foot a { color: #b8a77e; }
 .rule b { font: 700 1rem 'Alegreya SC', serif; color: var(--ink); }
 .rule small { grid-column: 2; color: var(--muted); font-size: 0.8438rem; line-height: 1.35; }
 .rule[aria-checked="false"] b { color: var(--muted); }
+.check.radio { border-radius: 50%; } /* one of several: the goal */
 .rules-line { display: inline-block; margin-top: 0.25rem; font: 500 0.8438rem 'Alegreya SC', serif; color: #c9b98f; }
 .rules-line a, .rules-link { color: var(--gold); }
 .frame-title small .rules-link { text-decoration: none; border-bottom: 1px dotted rgba(255, 209, 0, .5); }

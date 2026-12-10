@@ -15,6 +15,14 @@ const RANKS = {
   Situational: { v: 1, label: 'Situational', cls: 'r-sit' },
 };
 
+// What counts as done on the pre-raid bar, chosen per character. A slot is done when you own an item graded at least
+// this high, or the best you can get if your rules leave nothing that good for it.
+const GOALS = [
+  { key: 'best',  label: 'BiS',              short: 'BiS',    v: 5, desc: 'A slot counts when you own its BiS item. If your rules hide that one (crafted, say), the best item you can get counts.' },
+  { key: 'great', label: 'Great or better',  short: 'Great+', v: 4, desc: 'A Great item counts as done too. Handy when the BiS piece is a long farm.' },
+  { key: 'good',  label: 'Good or better',   short: 'Good+',  v: 3, desc: 'Good and Great items count as done too: a first goal for a fresh 60 or an alt.' },
+];
+
 // Gear sources each character can switch off under Settings.
 const RULES = [
   { key: 'craft', label: 'No crafting',             short: 'Crafted',        desc: 'Hide items made with a profession (Tailoring, Leatherworking, Blacksmithing, Engineering, Enchanting).', def: true },
