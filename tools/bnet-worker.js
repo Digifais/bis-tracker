@@ -6,8 +6,9 @@
  *   BLIZZARD_CLIENT_SECRET  that client's secret (add it as a Secret, not as plain text)
  *   ALLOWED_ORIGINS         optional: sites allowed to use it, comma-separated (default https://digifais.github.io)
  *
- * GET /?region=eu&name=first-last  →  { name, region, items: [{ slot, id, name, quality, enchants: [effect ids] }] }
- * quality is 0 (poor) to 5 (legendary); enchants are the permanent ones only (no weapon oils or other temporary ones).
+ * GET /?region=eu&name=first-last  →  { name, region, items: [{ slot, id, name, quality, icon, enchants: [effect ids] }] }
+ * quality is 0 (poor) to 5 (legendary); icon is the icon's file name (e.g. inv_helmet_29), or null if Blizzard has none;
+ * enchants are the permanent ones only (no weapon oils or other temporary ones).
  * Errors: 400 bad-request, 403 origin, 404 not-found (no such character, or its profile isn't shared), 502 blizzard.
  */
 
@@ -18,6 +19,7 @@ const QUALITY = { POOR: 0, COMMON: 1, UNCOMMON: 2, RARE: 3, EPIC: 4, LEGENDARY: 
 
 let token = null;        // { value, until } — one token per worker instance, renewed shortly before it expires
 const recent = new Map(); // "region/name" → { at, status, body }
+const icons = new Map();  // item id → icon file name: icons don't change, so each is asked for once per worker instance
 
 export default {
   async fetch(req, env) {
@@ -60,15 +62,18 @@ export default {
       return reply(502, { error: 'blizzard', status: res.status });
     } else {
       const data = await res.json();
+      const worn = (data.equipped_items || []).filter(e => e && e.item && e.item.id);
+      const found = await Promise.all(worn.map(e => iconOf(e, region, bearer)));
       status = 200;
       body = {
         name: data.character && data.character.name || null,
         region,
-        items: (data.equipped_items || []).filter(e => e && e.item && e.item.id).map(e => ({
+        items: worn.map((e, n) => ({
           slot: e.slot && e.slot.type || null,
           id: e.item.id,
           name: e.name || null,
           quality: e.quality && e.quality.type in QUALITY ? QUALITY[e.quality.type] : null,
+          icon: found[n],
           enchants: (e.enchantments || []).filter(x => x && (!x.enchantment_slot || x.enchantment_slot.type === 'PERMANENT'))
             .map(x => x.enchantment_id).filter(Boolean),
         })),
@@ -79,6 +84,29 @@ export default {
     return reply(status, body);
   },
 };
+
+// An item's icon, from the media link Blizzard puts on each item. The link is only followed to Blizzard's own API,
+// because the token goes with it. Anything that goes wrong gives null: the gear still syncs, just without that icon.
+async function iconOf(e, region, bearer) {
+  const id = e.item.id;
+  if (icons.has(id)) return icons.get(id);
+  let url;
+  try { url = new URL(e.media && e.media.key && e.media.key.href); } catch { return null; }
+  if (url.protocol !== 'https:' || url.hostname !== `${region}.api.blizzard.com` || !url.pathname.startsWith('/data/wow/media/item/')) return null;
+  try {
+    const res = await fetch(url.href, { headers: { Authorization: `Bearer ${bearer}` } });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const asset = (data.assets || []).find(a => a && a.key === 'icon');
+    const m = asset && /\/([a-z0-9_-]+)\.(?:jpg|png)$/i.exec(String(asset.value || ''));
+    if (!m) return null;
+    if (icons.size > 5000) icons.clear();
+    icons.set(id, m[1].toLowerCase());
+    return m[1].toLowerCase();
+  } catch {
+    return null;
+  }
+}
 
 async function getToken(env) {
   if (token && Date.now() < token.until) return token.value;

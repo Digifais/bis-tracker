@@ -32,6 +32,7 @@
     + '<path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>'
     + '</svg></span>';
   const ICON = (name, size = 'large') => `https://wow.zamimg.com/images/wow/icons/${size}/${name}.jpg`;
+  const ICON_NAME = /^[a-z0-9_-]{1,80}$/; // an icon's file name, as the Battle.net sync gives it
   const SLOT_BY_KEY = Object.fromEntries(SLOTS.map(s => [s.key, s]));
   const REAL_ICON = (META.currency && META.currency[3469] && META.currency[3469].i) || 'inv_misc_coin_16';
   const CAT_OF = { craft: 'craft', boe: 'boe', pvp: 'pvp', t05: 't05', reals: 'reals' };
@@ -98,11 +99,11 @@
       rules: {},
       goal: GOAL_BY_KEY[s.goal] ? s.goal : 'best',
       region: BNET_REGIONS[s.region] ? s.region : BNET_REGIONS[obj(s.bnet).region] ? s.bnet.region : 'eu', // Battle.net region, for the gear sync
-      worn: null, // { at, items: [{ slot, id, name, q, ench }] }: what the character wore in the game at the last sync
+      worn: null, // { at, items: [{ slot, id, name, q, i, ench }] }: what the character wore in the game at the last sync (i: icon)
     };
     const wn = obj(s.worn);
     if (Array.isArray(wn.items)) c.worn = { at: Number(wn.at) || 0, items: wn.items.filter(x => x && BNET_SLOT[x.slot] && Number(x.id)).slice(0, BNET_SLOTS.length)
-      .map(x => ({ slot: x.slot, id: Number(x.id), name: String(x.name || '').slice(0, 80), q: Number.isInteger(x.q) ? x.q : null, ench: Number(x.ench) || 0 })) };
+      .map(x => ({ slot: x.slot, id: Number(x.id), name: String(x.name || '').slice(0, 80), q: Number.isInteger(x.q) ? x.q : null, i: ICON_NAME.test(x.i) ? x.i : '', ench: Number(x.ench) || 0 })) };
     if (!SPECS[specKey(c)]) c.spec = legacy ? 'shadow' : specsOf(cls)[0];
     if (c.weapon !== '1h' && c.weapon !== '2h') c.weapon = legacy ? '2h' : defaultWeapon(c.cls, c.spec);
     if (CLASSES[cls].no2h) c.weapon = '1h';
@@ -705,7 +706,7 @@
     const meta = x ? META.item[x.id] || {} : {};
     const q = gi ? quality(gi) : meta.q ?? (x && x.q) ?? 1;
     const name = gi ? gi.name : meta.n || (x && x.name) || '';
-    const img = !x ? ICON('inventoryslot_' + s.icon) : gi ? ICON(iconOf(gi)) : ICON(meta.i || 'inventoryslot_' + s.icon);
+    const img = ICON(!x ? 'inventoryslot_' + s.icon : gi ? iconOf(gi) : x.i || meta.i || 'inventoryslot_' + s.icon);
     // is it good enough? Two-slot items are compared best-first, so the order you wear them in doesn't matter
     const v = y => { const g = y && guideByWh(y.id); return g ? rankV(g) : 0; };
     let pos = idx;
@@ -1108,7 +1109,7 @@
       if (worn.some(x => BNET_SLOT[x.slot] === slot && (x.enchants || []).map(Number).includes(eff))) { ch.enchants[k] = true; ench++; }
     }
     ch.worn = { at: Date.now(), items: worn.map(x => ({ slot: x.slot, id: Number(x.id), name: String(x.name || '').slice(0, 80),
-      q: Number.isInteger(x.quality) ? x.quality : null, ench: Number((x.enchants || [])[0]) || 0 })) };
+      q: Number.isInteger(x.quality) ? x.quality : null, i: ICON_NAME.test(x.icon) ? x.icon : '', ench: Number((x.enchants || [])[0]) || 0 })) };
     commit({ id });
     const done = [];
     if (added.length) done.push(`ticked ${added.slice(0, 3).map(it => `<b class="q${quality(it)}">${esc(it.name)}</b>`).join(', ')}${added.length > 3 ? ` and ${added.length - 3} more` : ''}`);
