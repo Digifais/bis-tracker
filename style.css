@@ -580,6 +580,7 @@ footer.foot a { color: #b8a77e; }
 .roster { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 12px; }
 .member { padding: 8px 10px; border: 1px solid rgba(107, 85, 50, .35); border-radius: 6px; }
 .member.pending { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.member.mrow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; } /* Manage: one line per member */
 .mhead { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
 .mchar { display: grid; grid-template-columns: 18px auto minmax(0, 1fr) 70px; gap: 6px; align-items: center; font-size: 14px; padding: 2px 0; }
 .mchar img { width: 18px; height: 18px; border-radius: 3px; }

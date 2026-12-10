@@ -155,7 +155,7 @@
   const [HASH_TAB, HASH_SUB] = location.hash.slice(1).split('/');
   const UI = {
     tab: ['character', 'plan', 'raid', 'guild', 'settings'].includes(HASH_TAB) ? HASH_TAB : 'character',
-    gtab: HASH_SUB === 'roster' ? 'roster' : 'needs', // Guild sub-tab: who needs what, or the roster
+    gtab: ['roster', 'manage'].includes(HASH_SUB) ? HASH_SUB : 'needs', // Guild sub-tab: who needs what, the roster, or manage (officers)
     slot: 'head',
     join: null,          // { gid, code, name } from an invite link
     gfilter: 'all',
@@ -472,7 +472,7 @@
     </header>`;
   }
 
-  const tabHash = () => '#' + UI.tab + (UI.tab === 'guild' && UI.gtab === 'roster' ? '/roster' : '');
+  const tabHash = () => '#' + UI.tab + (UI.tab === 'guild' && UI.gtab !== 'needs' ? '/' + UI.gtab : '');
 
   function renderTabs(p) {
     const pendingN = G.approved && G.officer ? G.members.filter(m => m.status === 'pending').length : 0;
@@ -892,13 +892,8 @@
       <div class="frame-title">Roster<small>${plural(members.length, 'member')} · ${plural(G.cards.length, 'character')}</small></div>
       <div class="roster">${members.map(m => {
         const cards = (byUid.get(m.uid) || []).sort((a, b) => a.name.localeCompare(b.name));
-        const canManage = G.officer && m.uid !== me && m.status !== 'owner' && (G.me.status === 'owner' || m.status === 'member');
         return `<div class="member">
-          <div class="mhead"><b>${esc(m.name)}</b> <span class="chip ${m.status === 'member' ? '' : 'rare'}">${esc(STATUS_LABEL[m.status] || m.status)}</span>${m.uid === me ? ' <span class="chip">You</span>' : ''}
-            ${canManage ? `<span class="mact">
-              ${G.me.status === 'owner' ? `<button class="btn dark sm" data-act="gpromote" data-uid="${esc(m.uid)}">${m.status === 'officer' ? 'Make member' : 'Make officer'}</button>` : ''}
-              <button class="btn dark sm" data-act="gkick" data-uid="${esc(m.uid)}">Remove</button></span>` : ''}
-          </div>
+          <div class="mhead"><b>${esc(m.name)}</b> <span class="chip ${m.status === 'member' ? '' : 'rare'}">${esc(STATUS_LABEL[m.status] || m.status)}</span>${m.uid === me ? ' <span class="chip">You</span>' : ''}</div>
           ${cards.length ? cards.map(card => `<div class="mchar"><img src="${ICON(specIcon(card.cls, card.spec), 'small')}" alt="">
             <span style="color:${classColor(card.cls)}">${esc(card.name)}</span> <span class="muted">${esc(specLabel(card.cls, card.spec))} ${esc((CLASSES[card.cls] || {}).name || '')} · ${esc((RACES[card.race] || {}).name || '')}</span>
             <span class="xp mini" title="Pre-raid BiS"><span class="fill" style="width:${Number(card.pct) || 0}%"></span><span class="txt">${Number(card.pct) || 0}%</span></span></div>
@@ -907,7 +902,7 @@
               <span class="xp mini" title="Off-spec BiS"><span class="fill" style="width:${Number(card.pct2) || 0}%"></span><span class="txt">${Number(card.pct2) || 0}%</span></span></div>` : ''}`).join('') : '<div class="mchar muted">No characters shared yet</div>'}
         </div>`;
       }).join('')}</div>
-      ${rosterFooter()}
+      ${G.me.status === 'owner' ? '' : '<div class="row gleave"><button class="btn dark sm" data-act="gleave">Leave guild</button></div>'}
     </section>`;
   }
 
@@ -958,36 +953,48 @@
         <p>Your request to join is waiting for the guild leader or an officer. You'll see the guild here as soon as they approve it.</p>
         <div class="row"><button class="btn dark" data-act="gleave">Cancel request</button></div></section>`;
     }
+    if (UI.gtab === 'manage' && !G.officer) { UI.gtab = 'needs'; history.replaceState(null, '', tabHash()); } // e.g. no longer an officer
     const pending = G.officer ? G.members.filter(m => m.status === 'pending') : [];
-    const roster = UI.gtab === 'roster';
+    const manage = UI.gtab === 'manage';
     const sub = (k, label, extra = '') => `<button class="subtab ${UI.gtab === k ? 'active' : ''}" role="tab" aria-selected="${UI.gtab === k}" data-act="gsub" data-sub="${k}">${label}${extra}</button>`;
     return `
       <section class="frame ghead">
         <div class="frame-title">${esc(G.guild ? G.guild.name : 'Guild')}<small>${esc(STATUS_LABEL[G.me.status] || '')} · in the guild as ${esc(G.me.name)}</small></div>
-        ${pending.length && !roster ? `<p class="gnote">${plural(pending.length, 'join request')} waiting for you. <button class="linkbtn" data-act="gsub" data-sub="roster">See requests</button></p>` : ''}
+        ${pending.length && !manage ? `<p class="gnote">${plural(pending.length, 'join request')} waiting for you. <button class="linkbtn" data-act="gsub" data-sub="manage">See requests</button></p>` : ''}
         <nav class="subtabs" role="tablist" aria-label="Guild">
-          ${sub('needs', 'Who needs what')}${sub('roster', 'Roster', pending.length ? `<span class="badge" title="Join requests">${pending.length}</span>` : '')}
+          ${sub('needs', 'Who needs what')}${sub('roster', 'Roster')}${G.officer ? sub('manage', 'Manage', pending.length ? `<span class="badge" title="Join requests">${pending.length}</span>` : '') : ''}
         </nav>
       </section>
-      ${roster ? renderJoinRequests(pending) + renderRoster() : renderNeeds()}`;
+      ${manage ? renderManage(pending) : UI.gtab === 'roster' ? renderRoster() : renderNeeds()}`;
   }
-  function renderJoinRequests(pending) {
-    if (!pending.length) return '';
-    return `<section class="frame">
-      <div class="frame-title">Join requests<small>${plural(pending.length, 'person')} asked to join with your invite link</small></div>
-      ${pending.map(m => `<div class="member pending"><b>${esc(m.name)}</b>
-        <span class="mact"><button class="btn sm" data-act="gapprove" data-uid="${esc(m.uid)}">Approve</button><button class="btn dark sm" data-act="gkick" data-uid="${esc(m.uid)}">Decline</button></span></div>`).join('')}
-    </section>`;
-  }
-  // Below the roster: the invite link (officers) and leaving or disbanding the guild.
-  function rosterFooter() {
+  // Officers only: join requests, the invite link, member roles, and disbanding the guild (leader).
+  function renderManage(pending) {
+    const me = cloud.user && cloud.user.uid;
+    const owner = G.me.status === 'owner';
     const link = G.invite ? `${location.origin}${location.pathname}#join=${G.gid}.${G.invite}` : '';
-    return `${G.officer ? `<h3 class="sub-h">Invite members</h3>
-        <p class="fineprint">Send this link to guild members. You approve each request.</p>
-        <div class="row invite"><input readonly id="inviteLink" value="${esc(link)}" aria-label="Invite link"><button class="btn" data-act="gcopy">Copy link</button><button class="btn dark sm" data-act="grotate" title="The old link stops working">New link</button></div>` : ''}
-      <div class="row gleave">${G.me.status === 'owner'
-        ? '<button class="btn dark sm" data-act="gdisband">Disband guild</button>'
-        : '<button class="btn dark sm" data-act="gleave">Leave guild</button>'}</div>`;
+    const order = { owner: 0, officer: 1, member: 2 };
+    const members = G.members.filter(m => m.status !== 'pending' && m.uid !== me).sort((a, b) => order[a.status] - order[b.status] || a.name.localeCompare(b.name));
+    return `<section class="frame">
+      <div class="frame-title">Join requests<small>${pending.length ? `${plural(pending.length, 'person')} asked to join with your invite link` : 'People who open your invite link show up here'}</small></div>
+      ${pending.length ? pending.map(m => `<div class="member pending"><b>${esc(m.name)}</b>
+        <span class="mact"><button class="btn sm" data-act="gapprove" data-uid="${esc(m.uid)}">Approve</button><button class="btn dark sm" data-act="gkick" data-uid="${esc(m.uid)}">Decline</button></span></div>`).join('') : '<p class="empty-note">Nobody is waiting right now.</p>'}
+      <h3 class="sub-h">Invite members</h3>
+      <p class="fineprint">Send this link to guild members. You approve each request.</p>
+      <div class="row invite"><input readonly id="inviteLink" value="${esc(link)}" aria-label="Invite link"><button class="btn" data-act="gcopy">Copy link</button><button class="btn dark sm" data-act="grotate" title="The old link stops working">New link</button></div>
+    </section>
+    <section class="frame">
+      <div class="frame-title">Members<small>${owner ? 'Make officers, or remove members' : 'Officers can remove members; the guild leader picks officers'}</small></div>
+      ${members.length ? `<div class="roster">${members.map(m => {
+        const can = owner || m.status === 'member';
+        return `<div class="member mrow"><b>${esc(m.name)}</b> <span class="chip ${m.status === 'member' ? '' : 'rare'}">${esc(STATUS_LABEL[m.status] || m.status)}</span>
+          ${can ? `<span class="mact">
+            ${owner ? `<button class="btn dark sm" data-act="gpromote" data-uid="${esc(m.uid)}">${m.status === 'officer' ? 'Make member' : 'Make officer'}</button>` : ''}
+            <button class="btn dark sm" data-act="gkick" data-uid="${esc(m.uid)}">Remove</button></span>` : ''}</div>`;
+      }).join('')}</div>` : '<p class="empty-note">No other members yet. Send them the invite link.</p>'}
+      ${owner ? `<h3 class="sub-h">Disband guild</h3>
+        <p class="fineprint">Removes everyone and deletes the guild page. This cannot be undone.</p>
+        <div class="row"><button class="btn dark sm" data-act="gdisband">Disband guild</button></div>` : ''}
+    </section>`;
   }
 
   /* ================= settings ================= */
@@ -1163,7 +1170,7 @@
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     gsub(b) {
-      UI.gtab = b.dataset.sub === 'roster' ? 'roster' : 'needs';
+      UI.gtab = ['roster', 'manage'].includes(b.dataset.sub) ? b.dataset.sub : 'needs';
       history.replaceState(null, '', tabHash());
       render();
     },
