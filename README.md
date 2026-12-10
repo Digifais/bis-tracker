@@ -4,7 +4,7 @@ A Classic-styled pre-raid Best-in-Slot tracker for every class and spec, for you
 
 **Live:** https://digifais.github.io/bis-tracker/
 
-You sign in with Google to use it. Your characters are saved to your account and follow you to every computer; signing out removes them from that computer until you sign in again.
+You sign in with your Battle.net account to use it. Your characters are saved to your account and follow you to every computer; signing out removes them from that computer until you sign in again.
 
 - **Characters**: add as many as you like (any race, class and spec) and switch between them at the top. Each character has its own gear, rules, checklist and notes.
 - **Dual spec**: give a character an off spec and switch between Main and Off at the top. Each spec has its own BiS list, progress, loot plan and enchants; items you own count for both. In the guild, off-spec needs are marked OS.
@@ -23,5 +23,6 @@ Plain HTML/CSS/JS with no build step, hosted on GitHub Pages.
 
 - `data.js`: races, classes, slots, dungeons and the rules.
 - `gear.js` and `meta.js`: generated. `python3 -I tools/build-gear.py` downloads every spec's guide and the Wowhead tooltips (cached in `.cache/`) and writes both files.
-- `firebase-config.js`: the Firebase web config (public by design). Sign-in is Google only. `GUILD_FOUNDERS` lists the accounts that may start a guild (for now only the site owner); keep it the same as `isFounder()` in `firestore.rules`.
+- `firebase-config.js`: the Firebase web config (public by design). `GUILD_FOUNDERS` lists the accounts that may start a guild (for now only the site owner); keep it the same as `isFounder()` in `firestore.rules`. An account is `bnet-` plus the Battle.net account id; a non-founder sees theirs on the Guild tab.
+- `tools/bnet-worker.js`: the Cloudflare Worker for Battle.net. It signs players in (Battle.net sign-in, then a Firebase custom token for `bnet-<account id>`) and reads a character's gear. Its header lists the settings it needs.
 - `firestore.rules`: who may read and write what. Paste it in the Firebase console under Firestore Database → Rules and publish it after every change.

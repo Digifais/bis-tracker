@@ -24,13 +24,8 @@
   const monthOf = ms => { const d = new Date(ms); return { y: d.getFullYear(), m: d.getMonth() }; };
   const evEnd = e => e.start + e.dur * 6e4;
   const clampInt = (v, lo, hi) => Math.min(hi, Math.max(lo, parseInt(v, 10) || 0));
-  // Google's own "G" for the sign-in buttons (the four-colour logo from Google's sign-in button), on a white circle as Google asks
-  const GOOGLE_G = '<span class="g" aria-hidden="true"><svg viewBox="0 0 48 48" width="18" height="18">'
-    + '<path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>'
-    + '<path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>'
-    + '<path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>'
-    + '<path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>'
-    + '</svg></span>';
+  // "Sign in with Battle.net", in Battle.net's blue like the gear sync button (no logo: that's Blizzard's)
+  const BNET_SIGNIN = big => `<button class="bnetbtn signin${big ? ' big' : ''}" data-act="signin">Sign in with Battle.net</button>`;
   const ICON = (name, size = 'large') => `https://wow.zamimg.com/images/wow/icons/${size}/${name}.jpg`;
   const AVATAR_URL = /^https:\/\/render\.worldofwarcraft\.com\/[\w./-]{1,200}\.(?:jpe?g|png)$/i; // a portrait from Battle.net
   const ICON_NAME = /^[a-z0-9_-]{1,80}$/; // an icon as the Battle.net sync gives it: a file name, or for WoW: Forever a number
@@ -193,6 +188,16 @@
   const syncCur = () => { if (!L.chars[L.active]) L.active = Object.keys(L.chars)[0] || null; C = asSpec(rawC(), offOn(rawC())); };
   syncCur();
 
+  // Back from signing in with Battle.net: the Worker hands over the sign-in token in the address (#bnet=…), or why it
+  // failed (#bnet-error=…). It's taken out of the address and history straight away, and the page's own # put back.
+  const BNET_BACK = (() => {
+    const m = /^#bnet(-error)?=([\w.-]{1,4000})$/.exec(location.hash);
+    if (!m) return null;
+    let was = '';
+    try { was = sessionStorage.getItem('bnetBack') || ''; sessionStorage.removeItem('bnetBack'); } catch { /* blocked: start on the first tab */ }
+    history.replaceState(null, '', location.pathname + location.search + (/^#[\w=./-]{0,200}$/.test(was) ? was : ''));
+    return m[1] ? { error: m[2] } : { token: m[2] };
+  })();
   const [HASH_TAB, HASH_SUB] = location.hash.slice(1).split('/');
   const UI = {
     tab: ['character', 'plan', 'raid', 'sim', 'guild', 'settings'].includes(HASH_TAB) ? HASH_TAB : 'character',
@@ -1248,9 +1253,9 @@
         ${point('inv_banner_02', 'Your guild', 'See who needs what from each boss, with everyone&#39;s wishlist.')}
       </div>
       <div class="lsignin">
-        <button class="btn gbtn big" data-act="signin">${GOOGLE_G} Sign in with Google</button>
+        ${BNET_SIGNIN(true)}
         ${msg}
-        <p class="fineprint">You need a Google account. Your characters are saved to it, so they follow you to every computer. Your guild sees your characters and wishlist, never your email address.</p>
+        <p class="fineprint">Use the Battle.net account you play WoW with. Your characters are saved to it, so they follow you to every computer. Your guild sees your characters and wishlist, not your BattleTag.</p>
       </div>
     </section>`;
   }
@@ -1263,7 +1268,7 @@
       <p>Pick your character and spec to get the Wowhead BiS list for it. You can add more characters later.</p>
       ${invite}
       ${newCharForm({ first: true })}
-      ${cloud.user ? '<p class="fineprint" style="margin-top:0.875rem">Wrong Google account? <button class="linkbtn" data-act="signout">Sign out</button></p>' : ''}
+      ${cloud.user ? '<p class="fineprint" style="margin-top:0.875rem">Wrong Battle.net account? <button class="linkbtn" data-act="signout">Sign out</button></p>' : ''}
     </section>`;
   }
 
@@ -1376,8 +1381,8 @@
     if (!cloud.user) {
       return `<section class="frame"><div class="frame-title">Guild<small>Share your wishlist, see who needs what</small></div>
         ${UI.join ? '<p class="invite-note">You opened a guild invite link.</p>' : ''}
-        <p>Sign in with Google to create a guild or join one. Your guild only sees your characters, their spec, progress and wishlist, never your email address.</p>
-        <div class="row"><button class="btn gbtn" data-act="signin">${GOOGLE_G} Sign in with Google</button></div></section>`;
+        <p>Sign in with Battle.net to create a guild or join one. Your guild only sees your characters, their spec, progress and wishlist, not your BattleTag.</p>
+        <div class="row">${BNET_SIGNIN()}</div></section>`;
     }
     if (G.loading) return LOADING_GUILD;
     if (G.removed) {
@@ -1401,7 +1406,7 @@
     if (!G.gid && !canFound()) {
       return `<section class="frame"><div class="frame-title">Guild<small>Share your wishlist, see who needs what</small></div>
         <p>Got an invite link from your guild? Just open it to ask to join.</p>
-        <p class="fineprint">Starting new guilds is switched off on this site for now.</p></section>`;
+        <p class="fineprint">Starting new guilds is switched off on this site for now. <span class="muted">Your account: ${esc(uid() || '')}</span></p></section>`;
     }
     if (!G.gid) {
       return `<section class="frame"><div class="frame-title">Guild<small>Share your wishlist, see who needs what</small></div>
@@ -2371,7 +2376,7 @@
     }
   });
 
-  /* ================= cloud (Firebase: Google sign-in + Firestore) ================= */
+  /* ================= cloud (Firebase: Battle.net sign-in through the Worker + Firestore) ================= */
   const FB_VER = '13.4.0';
   const FB_URL = m => `https://www.gstatic.com/firebasejs/${FB_VER}/firebase-${m}.js`;
   const cloudReady = typeof FIREBASE_CONFIG === 'object' && !!FIREBASE_CONFIG && !!FIREBASE_CONFIG.apiKey;
@@ -2409,12 +2414,17 @@
   }
   function authErr(e) {
     const c = (e && e.code) || '';
-    if (c === 'auth/unauthorized-domain') return 'Firebase does not allow this website yet. Add it under Authentication → Settings → Authorized domains.';
-    if (c === 'auth/operation-not-allowed' || c === 'auth/configuration-not-found') return 'Google sign-in is not turned on in Firebase yet (Authentication → Sign-in method → Google).';
-    if (c === 'auth/popup-blocked') return 'Your browser blocked the sign-in pop-up. Allow pop-ups for this site and try again.';
-    if (c === 'auth/network-request-failed') return 'No connection to Google. Check your internet and try again.';
+    if (c === 'auth/invalid-custom-token' || c === 'auth/custom-token-mismatch') return 'Firebase did not accept the sign-in from Battle.net. Try again; if it keeps failing, the site owner needs to check the Worker\'s Firebase key.';
+    if (c === 'auth/network-request-failed') return 'No connection. Check your internet and try again.';
     return 'Sign-in failed: ' + ((e && e.message) || e);
   }
+  // Why signing in with Battle.net came back without a sign-in (the Worker's #bnet-error=…)
+  const BNET_ERR = {
+    denied: null, // you said no on Battle.net's page: nothing to explain
+    blizzard: 'Battle.net did not confirm the sign-in. Try again in a moment.',
+    'not-configured': 'Battle.net sign-in is not set up on the server yet.',
+    signing: 'The sign-in server could not sign you in. The site owner needs to check the Worker\'s Firebase key.',
+  };
   function fsErr(e) {
     const c = (e && e.code) || '';
     if (c === 'permission-denied') return 'The database refused access. Check that the Firestore rules are published.';
@@ -2446,23 +2456,36 @@
     try {
       await loadFirebase();
       fb.authM.onAuthStateChanged(fb.auth, onAuth);
+      if (bnetSigning) finishBnetSignIn(BNET_BACK.token);
     } catch (e) {
       cloud.loading = false;
-      setSync('error', 'Could not load Google sign-in: ' + ((e && e.message) || e));
+      setSync('error', 'Could not load sign-in: ' + ((e && e.message) || e));
       render();
     }
   }
 
+  // Accounts are Battle.net accounts: "bnet-" + the Battle.net account id. One from before (Google) is signed out.
+  const isBnet = user => /^bnet-\d{1,20}$/.test(user.uid);
+  let bnetSigning = !!(BNET_BACK && BNET_BACK.token);
+  let bnetNote = BNET_BACK && BNET_BACK.error ? BNET_ERR[BNET_BACK.error] : null;
+
   function onAuth(user) {
+    if (bnetSigning && (!user || !isBnet(user))) return; // a Battle.net sign-in is finishing: skip what was there before
+    if (user && !isBnet(user)) { fb.authM.signOut(fb.auth); return; }
     cloud.loading = false;
     stopAll(subs);
     setGuild(null);
     cloud.user = user ? { uid: user.uid, name: user.displayName || 'you' } : null;
     cloud.charsLoaded = false;
     cloud.charsFresh = false;
-    if (!user) { setSync('off', 'Not signed in on this computer.'); render(); return; }
+    if (!user) {
+      if (bnetNote) setSync('error', bnetNote); else setSync('off', 'Not signed in on this computer.');
+      bnetNote = null;
+      render();
+      return;
+    }
     if (L.owner && L.owner !== user.uid) {
-      // characters this browser synced for another Google account stay with that account
+      // characters this browser synced for another account stay with that account
       const other = L.synced[L.owner] || {};
       for (const id of Object.keys(other)) delete L.chars[id];
       syncCur();
@@ -2608,19 +2631,32 @@
     }
   }
 
-  async function signIn() {
+  // Signing in happens on Battle.net's own page, through the Worker, which sends you back here with a sign-in token.
+  function signIn() {
+    try { sessionStorage.setItem('bnetBack', location.hash); } catch { /* blocked: you come back on the first tab */ }
+    setSync('syncing', 'Taking you to Battle.net…');
+    if (!cloud.user) render();
+    const to = location.origin + location.pathname + location.search;
+    location.href = `${new URL('login', new URL(BNET_URL, location.href)).href}?to=${encodeURIComponent(to)}`;
+  }
+  async function finishBnetSignIn(token) {
+    setSync('syncing', 'Signing you in…');
     try {
-      if (!fb) await loadFirebase();
-      const provider = new fb.authM.GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' }); // always let you pick which Google account
-      setSync('syncing', 'Waiting for Google sign-in…');
-      if (!cloud.user) render();
-      await fb.authM.signInWithPopup(fb.auth, provider);
+      const { user } = await fb.authM.signInWithCustomToken(fb.auth, token);
+      bnetSigning = false;
+      const tag = (await user.getIdTokenResult()).claims.battletag;
+      if (typeof tag === 'string' && tag && user.displayName !== tag) {
+        await fb.authM.updateProfile(user, { displayName: tag });
+        if (cloud.user && cloud.user.uid === user.uid) { cloud.user.name = tag; setSync(cloud.status, cloud.msg); render(); }
+      }
     } catch (e) {
-      const c = (e && e.code) || '';
-      if (c === 'auth/popup-closed-by-user' || c === 'auth/cancelled-popup-request') setSync('off', 'Sign-in cancelled.');
-      else setSync('error', authErr(e));
-      if (!cloud.user) render();
+      const wasSigning = bnetSigning;
+      bnetSigning = false;
+      if (wasSigning) {
+        cloud.loading = false;
+        bnetNote = authErr(e);
+        onAuth(fb.auth.currentUser);
+      }
     }
   }
   // Save every pending change to the cloud. Gives up after `ms` (for example when offline); returns true when all is saved.
@@ -2676,9 +2712,9 @@
         <div class="row"><button class="btn" data-act="syncnow">Sync now</button><button class="btn dark" data-act="signout">Sign out</button></div>`;
     }
     return `${cloud.status === 'error' ? `<div class="syncstate error">${esc(cloud.msg)}</div>` : ''}
-      <p>Sign in with Google on every computer you play on and your characters follow you. Nothing to copy or paste. Only you can see your progress; your guild sees what you share there.</p>
-      <div class="row"><button class="btn gbtn" data-act="signin">${GOOGLE_G} Sign in with Google</button></div>
-      <p class="fineprint">Google asks which account to use. Pick the same one on every computer.</p>`;
+      <p>Sign in with Battle.net on every computer you play on and your characters follow you. Nothing to copy or paste. Only you can see your progress; your guild sees what you share there.</p>
+      <div class="row">${BNET_SIGNIN()}</div>
+      <p class="fineprint">Battle.net asks you once to allow the BiS Tracker. Use the same Battle.net account on every computer.</p>`;
   }
 
   /* ---------- guild sync ---------- */

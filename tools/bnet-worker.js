@@ -1,12 +1,22 @@
-/* Battle.net gear sync for the BiS Tracker: a Cloudflare Worker.
+/* Battle.net for the BiS Tracker: a Cloudflare Worker.
  *
- * The tracker is a static site, so it can't keep a secret. This worker holds the Blizzard API key and does one thing:
- * read the gear a WoW: Forever character is wearing. Paste it into a Worker in the Cloudflare dashboard and set:
- *   BLIZZARD_CLIENT_ID      your client's ID from https://develop.battle.net/access/clients
- *   BLIZZARD_CLIENT_SECRET  that client's secret (add it as a Secret, not as plain text)
- *   ALLOWED_ORIGINS         optional: sites allowed to use it, comma-separated (default https://digifais.github.io)
+ * The tracker is a static site, so it can't keep a secret. This worker holds the keys and does two things: sign players
+ * in with Battle.net, and read the gear a WoW: Forever character is wearing. Paste it into a Worker in the Cloudflare
+ * dashboard and set:
+ *   BLIZZARD_CLIENT_ID        your client's ID from https://develop.battle.net/access/clients
+ *   BLIZZARD_CLIENT_SECRET    that client's secret (add it as a Secret, not as plain text)
+ *   FIREBASE_SERVICE_ACCOUNT  the JSON key file of a Google service account in the Firebase project, pasted whole
+ *                             (add it as a Secret). It only signs sign-in tokens; the account needs no roles.
+ *   ALLOWED_ORIGINS           optional: sites allowed to use it, comma-separated (default https://digifais.github.io)
+ * The Blizzard client needs this worker's /callback address as a redirect URL, e.g.
+ * https://bis-tracker-bnet.digifais.workers.dev/callback
  *
- * GET /?region=eu&name=first-last  →  { name, region, level, avatar, items: [{ slot, id, name, quality, icon, enchants: [effect ids] }] }
+ * Sign-in: GET /login?to=<page of the site>  sends the player to Battle.net. Battle.net sends them back to /callback,
+ * which asks Blizzard who they are and returns them to the page as <page>#bnet=<token>, or <page>#bnet-error=<reason>
+ * (denied, blizzard, not-configured or signing). The token is a Firebase custom token for the user "bnet-<Battle.net
+ * account id>", with the BattleTag as the claim "battletag"; it is valid for 5 minutes.
+ *
+ * Gear: GET /?region=eu&name=first-last  →  { name, region, level, avatar, items: [{ slot, id, name, quality, icon, enchants: [effect ids] }] }
  * level is the character's level from its profile; avatar is the address of its portrait (its head, as Blizzard renders
  * it). Either is null if Blizzard has none.
  * quality is 0 (poor) to 5 (legendary); icon is the icon as Blizzard names it: a file name (e.g. inv_helmet_29), or for WoW: Forever the icon's number
@@ -21,6 +31,7 @@ const NAME_PART = /^[\p{L}]{2,24}$/u;
 const QUALITY = { POOR: 0, COMMON: 1, UNCOMMON: 2, RARE: 3, EPIC: 4, LEGENDARY: 5, ARTIFACT: 6, HEIRLOOM: 7 };
 
 let token = null;        // { value, until } — one token per worker instance, renewed shortly before it expires
+let signer = null;       // { email, key }: the service account that signs sign-in tokens
 const recent = new Map(); // "region/name" → { at, status, body }
 const icons = new Map();  // item id → icon file name: icons don't change, so each is asked for once per worker instance
 
@@ -34,6 +45,13 @@ export default {
       'Vary': 'Origin',
     };
     const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
+
+    // Sign-in pages are opened by the browser itself (no Origin header): they check the page they return to instead.
+    const path = new URL(req.url).pathname;
+    if (path === '/login' || path === '/callback') {
+      if (req.method !== 'GET') return new Response(null, { status: 405 });
+      return path === '/login' ? login(req, env, allowed) : callback(req, env, allowed);
+    }
 
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
     if (req.method !== 'GET') return reply(405, { error: 'method' });
@@ -166,4 +184,102 @@ async function getToken(env) {
   const t = await res.json();
   token = { value: t.access_token, until: Date.now() + Math.max(60, (t.expires_in || 3600) - 300) * 1000 };
   return token.value;
+}
+
+
+/* ---------- sign in with Battle.net ---------- */
+const SIGNIN_MS = 10 * 60 * 1000; // from clicking "Sign in" to coming back from Battle.net
+const FIREBASE_AUD = 'https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit';
+const COOKIE = 'bnet_signin';
+const enc = s => new TextEncoder().encode(s);
+const b64url = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0));
+const callbackUrl = req => new URL('/callback', req.url).href;
+
+// The page to go back to: only a page of one of the allowed sites.
+function returnTo(raw, allowed) {
+  try {
+    const u = new URL(raw);
+    if (!allowed.includes(u.origin)) return null;
+    u.hash = '';
+    return u.href;
+  } catch { return null; }
+}
+const stateKey = env => crypto.subtle.importKey('raw', enc('bnet-signin-state:' + env.BLIZZARD_CLIENT_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+const page = (status, text) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>BiS Tracker sign-in</title><body style="font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem">${text}</body>`,
+  { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+const back = (to, hash) => new Response(null, { status: 302, headers: {
+  Location: `${to}#${hash}`, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+  'Set-Cookie': `${COOKIE}=; Max-Age=0; Path=/callback; Secure; HttpOnly; SameSite=Lax`,
+} });
+const AGAIN = 'Go back to the BiS Tracker and click "Sign in with Battle.net" again.';
+
+// Step 1: off to Battle.net. The state carries the page to return to, signed so it can't be changed on the way, and a
+// random number that must match a cookie in this browser: a sign-in can only finish in the browser that started it.
+async function login(req, env, allowed) {
+  const to = returnTo(new URL(req.url).searchParams.get('to'), allowed);
+  if (!to) return page(400, `This sign-in link doesn't come from the BiS Tracker. ${AGAIN}`);
+  if (!env.BLIZZARD_CLIENT_ID || !env.BLIZZARD_CLIENT_SECRET || !env.FIREBASE_SERVICE_ACCOUNT) return back(to, 'bnet-error=not-configured');
+  const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  const body = b64url(enc(JSON.stringify({ to, n: nonce, t: Date.now() })));
+  const sig = b64url(await crypto.subtle.sign('HMAC', await stateKey(env), enc(body)));
+  const auth = new URL('https://oauth.battle.net/authorize');
+  auth.search = new URLSearchParams({ response_type: 'code', client_id: env.BLIZZARD_CLIENT_ID, redirect_uri: callbackUrl(req), scope: 'openid', state: `${body}.${sig}` });
+  return new Response(null, { status: 302, headers: {
+    Location: auth.href, 'Cache-Control': 'no-store',
+    'Set-Cookie': `${COOKIE}=${nonce}; Max-Age=${SIGNIN_MS / 1000}; Path=/callback; Secure; HttpOnly; SameSite=Lax`,
+  } });
+}
+
+// Step 2: back from Battle.net. Ask Blizzard who signed in, and send them back with a token for Firebase.
+async function callback(req, env, allowed) {
+  const q = new URL(req.url).searchParams;
+  const [body, sig] = String(q.get('state') || '').split('.');
+  let st = null;
+  try {
+    if (body && sig && await crypto.subtle.verify('HMAC', await stateKey(env), unb64(sig), enc(body))) st = JSON.parse(new TextDecoder().decode(unb64(body)));
+  } catch { st = null; }
+  const cookie = /(?:^|;\s*)bnet_signin=([\w-]+)/.exec(req.headers.get('Cookie') || '');
+  const to = st && returnTo(st.to, allowed);
+  if (!to || !cookie || cookie[1] !== st.n || !(Date.now() - st.t < SIGNIN_MS)) {
+    return page(400, `This sign-in took too long, or was started in another browser. ${AGAIN}`);
+  }
+  if (q.get('error') || !q.get('code')) return back(to, 'bnet-error=denied'); // the player said no on Battle.net's page
+
+  let who;
+  try {
+    const tr = await fetch('https://oauth.battle.net/token', {
+      method: 'POST',
+      headers: { Authorization: 'Basic ' + btoa(`${env.BLIZZARD_CLIENT_ID}:${env.BLIZZARD_CLIENT_SECRET}`), 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: callbackUrl(req) }),
+    });
+    if (!tr.ok) throw new Error('token ' + tr.status);
+    const t = await tr.json();
+    const ur = await fetch('https://oauth.battle.net/userinfo', { headers: { Authorization: `Bearer ${t.access_token}` } });
+    if (!ur.ok) throw new Error('userinfo ' + ur.status);
+    who = await ur.json();
+  } catch { return back(to, 'bnet-error=blizzard'); }
+  const id = String(who && (who.id != null ? who.id : who.sub) || '');
+  if (!/^\d{1,20}$/.test(id)) return back(to, 'bnet-error=blizzard');
+  const tag = who && typeof who.battletag === 'string' && who.battletag.length <= 40 ? who.battletag : null;
+  try {
+    return back(to, 'bnet=' + await customToken(env, 'bnet-' + id, tag ? { battletag: tag } : null));
+  } catch { return back(to, 'bnet-error=signing'); }
+}
+
+// A Firebase custom token: a JWT signed by the service account, which Firebase accepts as "this is user <uid>".
+async function customToken(env, uid, claims) {
+  if (!signer) {
+    const sa = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT);
+    const der = unb64(String(sa.private_key || '').replace(/-----[A-Z ]+-----/g, '').replace(/\s+/g, ''));
+    const key = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+    if (!sa.client_email) throw new Error('no client_email');
+    signer = { email: sa.client_email, key };
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const head = b64url(enc(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
+  const body = b64url(enc(JSON.stringify({ iss: signer.email, sub: signer.email, aud: FIREBASE_AUD, iat: now, exp: now + 300, uid, ...(claims ? { claims } : {}) })));
+  const sig = b64url(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', signer.key, enc(`${head}.${body}`)));
+  return `${head}.${body}.${sig}`;
 }
