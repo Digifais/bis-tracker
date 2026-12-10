@@ -7,7 +7,7 @@
   const LS_V1 = 'spbis.state.v1';        // single Shadow Priest tracker (before characters)
   const LS_OLD_SYNC = 'spbis.sync.v1';   // old GitHub-token sync, removed
   // Guild calendar
-  const GTABS = ['needs', 'calendar', 'roster', 'manage']; // Guild sub-tabs (manage: officers only)
+  const GTABS = ['calendar', 'needs', 'roster', 'manage']; // Guild sub-tabs, the first is the default (manage: officers only)
   const EV_TYPES = {
     raid: { name: 'Raid', color: '#ff8000' },
     dungeon: { name: 'Dungeon', color: '#3d9bff' },
@@ -171,7 +171,7 @@
   const [HASH_TAB, HASH_SUB] = location.hash.slice(1).split('/');
   const UI = {
     tab: ['character', 'plan', 'raid', 'guild', 'settings'].includes(HASH_TAB) ? HASH_TAB : 'character',
-    gtab: GTABS.includes(HASH_SUB) ? HASH_SUB : 'needs', // Guild sub-tab
+    gtab: GTABS.includes(HASH_SUB) ? HASH_SUB : GTABS[0], // Guild sub-tab
     cal: null,           // calendar month shown { y, m }; null = this month
     ev: null,            // calendar: the event that is open
     edit: null,          // calendar: the event form { id (null = new), date, n }
@@ -486,7 +486,7 @@
     </header>`;
   }
 
-  const tabHash = () => '#' + UI.tab + (UI.tab === 'guild' && UI.gtab !== 'needs' ? '/' + UI.gtab : '');
+  const tabHash = () => '#' + UI.tab + (UI.tab === 'guild' && UI.gtab !== GTABS[0] ? '/' + UI.gtab : '');
 
   function renderTabs(p) {
     const pendingN = G.approved && G.officer ? G.members.filter(m => m.status === 'pending').length : 0;
@@ -971,7 +971,7 @@
         <p>Your request to join is waiting for the guild leader or an officer. You'll see the guild here as soon as they approve it.</p>
         <div class="row"><button class="btn dark" data-act="gleave">Cancel request</button></div></section>`;
     }
-    if (UI.gtab === 'manage' && !G.officer) { UI.gtab = 'needs'; history.replaceState(null, '', tabHash()); } // e.g. no longer an officer
+    if (UI.gtab === 'manage' && !G.officer) { UI.gtab = GTABS[0]; history.replaceState(null, '', tabHash()); } // e.g. no longer an officer
     const pending = G.officer ? G.members.filter(m => m.status === 'pending') : [];
     const manage = UI.gtab === 'manage';
     const sub = (k, label, extra = '') => `<button class="subtab ${UI.gtab === k ? 'active' : ''}" role="tab" aria-selected="${UI.gtab === k}" data-act="gsub" data-sub="${k}">${label}${extra}</button>`;
@@ -980,10 +980,10 @@
         <div class="frame-title">${esc(G.guild ? G.guild.name : 'Guild')}<small>${esc(STATUS_LABEL[G.me.status] || '')} · in the guild as ${esc(G.me.name)}</small></div>
         ${pending.length && !manage ? `<p class="gnote">${plural(pending.length, 'join request')} waiting for you. <button class="linkbtn" data-act="gsub" data-sub="manage">See requests</button></p>` : ''}
         <nav class="subtabs" role="tablist" aria-label="Guild">
-          ${sub('needs', 'Who needs what')}${sub('calendar', 'Calendar', unansweredEvents().length ? `<span class="badge" title="Events waiting for your answer">${unansweredEvents().length}</span>` : '')}${sub('roster', 'Roster')}${G.officer ? sub('manage', 'Manage', pending.length ? `<span class="badge" title="Join requests">${pending.length}</span>` : '') : ''}
+          ${sub('calendar', 'Calendar', unansweredEvents().length ? `<span class="badge" title="Events waiting for your answer">${unansweredEvents().length}</span>` : '')}${sub('needs', 'Who needs what')}${sub('roster', 'Roster')}${G.officer ? sub('manage', 'Manage', pending.length ? `<span class="badge" title="Join requests">${pending.length}</span>` : '') : ''}
         </nav>
       </section>
-      ${manage ? renderManage(pending) : UI.gtab === 'roster' ? renderRoster() : UI.gtab === 'calendar' ? renderCalendar() : renderNeeds()}`;
+      ${manage ? renderManage(pending) : UI.gtab === 'roster' ? renderRoster() : UI.gtab === 'needs' ? renderNeeds() : renderCalendar()}`;
   }
   /* ---------- guild calendar ---------- */
   const mySignup = eid => G.signups.find(x => x.eid === eid && x.uid === uid()) || null;
@@ -1355,7 +1355,7 @@
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     gsub(b) {
-      UI.gtab = GTABS.includes(b.dataset.sub) ? b.dataset.sub : 'needs';
+      UI.gtab = GTABS.includes(b.dataset.sub) ? b.dataset.sub : GTABS[0];
       history.replaceState(null, '', tabHash());
       render();
     },
