@@ -612,7 +612,10 @@
   }
 
   const BRAND = `<div class="brand"><img src="icon-64.png?v=12" alt="" width="30" height="30"><span>BiS Tracker</span><small>WoW: Forever</small></div>`;
-  const FAN_NOTE = '<br><span class="fan">Fan-made, not affiliated with Blizzard Entertainment.</span>';
+  // Blizzard's fan site rules ask for their trademark and copyright notices on the site.
+  const FAN_NOTE = '<br><span class="fan">Fan-made, not affiliated with or endorsed by Blizzard Entertainment.<br>'
+    + 'World of Warcraft, WoW and Blizzard Entertainment are trademarks or registered trademarks of Blizzard Entertainment, Inc. in the U.S. and/or other countries. '
+    + 'Item names and icons © Blizzard Entertainment, Inc.</span>';
 
   // Main / off spec switch for dual-spec characters; a shortcut to add an off spec otherwise.
   function specSwitch() {

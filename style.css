@@ -634,7 +634,7 @@ footer.foot a { color: #b8a77e; }
 .brand img { width: 1.875rem; height: 1.875rem; filter: drop-shadow(0 2px 0.25rem rgba(0,0,0,.6)); }
 .brand span { font: 900 1.1875rem/1 'Cinzel', serif; color: var(--gold); text-shadow: 0 2px 0 #000; letter-spacing: .02em; }
 .brand small { font: 500 0.875rem 'Alegreya SC', serif; color: var(--muted); }
-footer.foot .fan { display: inline-block; margin-top: 0.25rem; font-size: 0.75rem; color: #5f5849; }
+footer.foot .fan { display: inline-block; max-width: 46rem; margin-top: 0.25rem; font-size: 0.75rem; line-height: 1.45; color: #5f5849; }
 .welcome { margin-top: 0.625rem; }
 
 /* ---------- dual spec ---------- */
