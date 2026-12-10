@@ -180,6 +180,7 @@
     gfilter: 'all',
     gwish: false,
     addChar: false,
+    folds: new Set(),    // open <details data-fold> in the slot panel
   };
   const jm = location.hash.match(/^#join=([A-Za-z0-9]+)\.([A-Za-z0-9]+)$/);
   if (jm) { UI.join = { gid: jm[1], code: jm[2], name: null }; UI.tab = 'guild'; }
@@ -296,6 +297,122 @@
     let done = 0, total = 0, ups = 0;
     for (const s of activeSlots(c)) { done += infos[s.key].done; total += s.cap; ups += infos[s.key].upgrades.length; }
     return { done, total, ups, pct: Math.round((done / total) * 100) };
+  }
+
+  /* ---------- finding an item for "Add your own item" ---------- */
+  // Wowhead's search doesn't allow other websites, so names are searched in every item of every guide,
+  // and a pasted Wowhead link (or item ID) is looked up with Wowhead's tooltip service, which does.
+  const normName = x => String(x).toLowerCase().replace(/['’`]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  let ITEM_INDEX = null;
+  function itemIndex() {
+    if (ITEM_INDEX) return ITEM_INDEX;
+    const by = new Map();
+    for (const sp of Object.values(SPECS)) for (const it of sp.items) {
+      const m = META.item[it.id];
+      if (!m || !m.n) continue;
+      let e = by.get(it.id);
+      if (!e) by.set(it.id, (e = { id: it.id, n: m.n, q: m.q ?? 1, i: m.i || null, s: m.s, key: normName(m.n), slots: new Set(), src: it.src }));
+      e.slots.add(it.slot);
+    }
+    return (ITEM_INDEX = [...by.values()]);
+  }
+  const fitsSlot = (e, key) => e.slots.has(key) || (HAND_KEYS.includes(key) && e.s === 'onehand');
+  function findItems(text, key) {
+    const want = normName(text);
+    const words = want.split(' ').filter(Boolean);
+    if (!words.length) return [];
+    const rank = e => (e.key === want ? 0 : e.key.startsWith(want) ? 1 : 2);
+    return itemIndex().filter(e => fitsSlot(e, key) && words.every(w => e.key.includes(w)))
+      .sort((a, b) => rank(a) - rank(b) || b.q - a.q || a.n.localeCompare(b.n)).slice(0, 8);
+  }
+  const whIdOf = x => { const m = String(x).match(/item[=/](\d{1,7})/i) || String(x).trim().match(/^#?(\d{1,7})$/); return m ? Number(m[1]) : null; };
+  const WH_SLOTS = { head: ['head'], neck: ['neck'], shoulder: ['shoulder'], back: ['back'], chest: ['chest'], robe: ['chest'], wrist: ['wrist'],
+    hands: ['hands'], waist: ['waist'], legs: ['legs'], feet: ['feet'], finger: ['ring'], trinket: ['trinket'], 'main hand': ['mainhand'],
+    'one-hand': ['mainhand', 'offhand'], 'off hand': ['offhand'], 'held in off-hand': ['offhand'], 'two-hand': ['twohand'],
+    ranged: ['ranged'], thrown: ['ranged'], relic: ['ranged'] };
+  const WH_CACHE = new Map();
+  function whLookup(id) {
+    // resolves to { id, n, q, i, slotText, slots } | null (no such WoW: Forever item) | undefined (couldn't reach Wowhead)
+    if (!WH_CACHE.has(id)) {
+      WH_CACHE.set(id, fetch(`https://nether.wowhead.com/forever/tooltip/item/${id}`)
+        .then(r => (r.status === 404 ? null : r.ok ? r.json() : Promise.reject(new Error(r.status))))
+        .then(j => {
+          if (!j || !j.name) return null;
+          const tds = [...String(j.tooltip || '').matchAll(/<td>([^<]{2,20})<\/td>/g)].map(m => m[1].trim());
+          const slotText = tds.find(t => WH_SLOTS[t.toLowerCase()]) || '';
+          return { id, n: String(j.name).slice(0, 60), q: clampInt(j.quality, 0, 7), i: String(j.icon || '').replace(/[^a-z0-9_-]/gi, '') || null,
+            slotText, slots: WH_SLOTS[slotText.toLowerCase()] || null };
+        })
+        .catch(() => { WH_CACHE.delete(id); return undefined; }));
+    }
+    return WH_CACHE.get(id);
+  }
+  const onMyList = (id, key) => slotInfo(key).items.some(i => sameId(i.custom ? i.wh : i.id, id));
+  function hitBtn(x, key, sub) {
+    const mine = onMyList(x.id, key);
+    return `<button type="button" class="ihit" data-act="ipick" data-id="${esc(x.id)}" data-n="${esc(x.n)}" data-q="${esc(x.q)}" data-i="${esc(x.i || '')}" ${mine ? 'disabled' : ''}>
+      <span class="slot q${x.q}"><img src="${ICON(x.i || 'inv_misc_questionmark', 'medium')}" alt=""></span>
+      <span class="ihit-n q${x.q}">${esc(x.n)}</span><span class="ihit-s">${mine ? 'already on your list' : sub}</span></button>`;
+  }
+  function guideSrcText(e) {
+    const s = e.src || {};
+    const inst = instOf(instKeyOfSrc(s));
+    return esc(s.k === 'boss' && s.npc ? `${npcName(s.npc)} · ${inst.short || inst.name}` : inst.name);
+  }
+  function drawFind(f, { typing = false } = {}) {
+    const out = f.querySelector('[data-ifind-out]');
+    const input = f.elements.name;
+    if (!out || !input) return;
+    const key = f.elements.slot.value;
+    if (f.elements.wh.value) { // picked
+      const q = clampInt(f.elements.q.value, 0, 7), i = f.elements.icon.value || 'inv_misc_questionmark';
+      out.innerHTML = `<div class="ipicked"><span class="slot q${q}"><img src="${ICON(i, 'medium')}" alt=""></span>
+        <div><b class="q${q}">${esc(input.value)}</b><span>Wowhead item #${esc(f.elements.wh.value)}${f.dataset.warn ? ` · <b class="warn">${esc(f.dataset.warn)}</b>` : ''}</span></div>
+        <button type="button" class="btn dark sm" data-act="iclear">Change</button></div>`;
+      return;
+    }
+    const text = input.value.trim();
+    if (!text || (!typing && document.activeElement !== input)) { out.innerHTML = ''; return; }
+    const id = whIdOf(text);
+    if (id) {
+      out.innerHTML = '<p class="ifind-note">Looking it up on Wowhead…</p>';
+      const tok = (f.dataset.tok = String((+f.dataset.tok || 0) + 1));
+      whLookup(id).then(r => {
+        if (!f.isConnected || f.dataset.tok !== tok) return;
+        if (r === undefined) out.innerHTML = `<p class="ifind-note">Couldn't reach Wowhead. Type the name instead; the item gets a ? icon.</p>`;
+        else if (!r) out.innerHTML = `<p class="ifind-note">Wowhead has no WoW: Forever item #${id}.</p>`;
+        else if (onMyList(r.id, key)) out.innerHTML = hitBtn(r, key, '');
+        else pickItem(f, r, r.slots && !r.slots.includes(key) ? `goes in ${r.slotText}, not ${slotName(key)}` : '');
+      });
+      return;
+    }
+    if (normName(text).length < 2) { out.innerHTML = ''; return; }
+    const hits = findItems(text, key);
+    out.innerHTML = hits.length
+      ? hits.map(e => hitBtn(e, key, guideSrcText(e))).join('')
+      : `<p class="ifind-note">No item called that in the guides for ${esc(slotName(key))}. Paste its Wowhead link, or just add it by name.</p>`;
+  }
+  // "Where" and "Boss" filled in from a pick are remembered (hidden autoinst / autoboss), so another pick replaces them;
+  // anything typed there by hand stays.
+  const AUTO_FIELDS = [['instName', 'autoinst'], ['bossName', 'autoboss']];
+  function pickItem(f, x, warn = '') {
+    const el = f.elements;
+    clearPick(f);
+    el.name.value = x.n; el.wh.value = x.id; el.q.value = x.q; el.icon.value = x.i || '';
+    if (warn) f.dataset.warn = warn;
+    const e = itemIndex().find(y => sameId(y.id, x.id));
+    if (e && e.src) { // fill in where it drops, from the guide that has it
+      const inst = instOf(instKeyOfSrc(e.src));
+      const fill = { instName: inst !== INSTANCES.other ? String(inst.name).slice(0, 40) : '', bossName: e.src.k === 'boss' && e.src.npc ? npcName(e.src.npc).slice(0, 40) : '' };
+      for (const [n, a] of AUTO_FIELDS) if (fill[n] && !el[n].value) { el[n].value = fill[n]; el[a].value = fill[n]; }
+    }
+    drawFind(f);
+  }
+  function clearPick(f) {
+    const el = f.elements;
+    for (const n of ['wh', 'q', 'icon']) el[n].value = '';
+    for (const [n, a] of AUTO_FIELDS) { if (el[a].value && el[n].value === el[a].value) el[n].value = ''; el[a].value = ''; }
+    delete f.dataset.warn;
   }
 
   /* ---------- where things drop ---------- */
@@ -625,13 +742,14 @@
       <div class="panel-head"><h2>${esc(name)}</h2>${verdict}</div>
       <p class="hint">${hint}</p>
       ${main.map(it => itemRow(it, inf)).join('') || '<p class="empty-note">The guide lists nothing for this slot. Add your own item below if you like.</p>'}
-      ${excluded.length ? `<details class="fold"><summary>Hidden by your rules: ${esc(catsIn(excluded).join(' / '))} (${excluded.length})</summary><div>
+      ${excluded.length ? `<details class="fold" data-fold="hidden" ${UI.folds.has('hidden') ? 'open' : ''}><summary>Hidden by your rules: ${esc(catsIn(excluded).join(' / '))} (${excluded.length})</summary><div>
         <p class="hint">Your rules: ${esc(rulesSummary())}. Change them under Settings. If one of these comes your way anyway, tick it.</p>
         ${excluded.map(it => itemRow(it, inf)).join('')}</div></details>` : ''}
-      <details class="fold"><summary>Add your own item (raid loot, etc.)</summary><div>
-        <form class="addform" data-form="custom">
-          <label class="full">Item name<input type="text" name="name" required maxlength="60" placeholder="e.g. Robe of Volatile Power"></label>
-          <label>Wowhead item ID (optional)<input type="number" name="wh" min="1" placeholder="number in the Wowhead link"></label>
+      <details class="fold" data-fold="add" ${UI.folds.has('add') ? 'open' : ''}><summary>Add your own item (raid loot, etc.)</summary><div>
+        <form class="addform" data-form="custom" data-keep="custom:${inf.key}">
+          <label class="full">Item<input type="text" name="name" required maxlength="200" autocomplete="off" spellcheck="false" data-ifind placeholder="Type a name, or paste a Wowhead link"></label>
+          <div class="full ifind" data-ifind-out></div>
+          <input type="hidden" name="wh"><input type="hidden" name="q"><input type="hidden" name="icon"><input type="hidden" name="autoinst"><input type="hidden" name="autoboss">
           <label>Rank<select name="r">${Object.keys(RANKS).map(r => `<option ${r === 'BiS' ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
           <label>Where (dungeon / raid)<input type="text" name="instName" maxlength="40" placeholder="e.g. Molten Core"></label>
           <label>Boss<input type="text" name="bossName" maxlength="40" placeholder="e.g. Baron Geddon"></label>
@@ -1336,6 +1454,7 @@
       const x = f && f.elements[keepFocus[1]];
       if (x && x.focus) { x.focus({ preventScroll: true }); try { if (keepFocus[2] && keepFocus[2][0] != null) x.setSelectionRange(...keepFocus[2]); } catch { /* not a text field */ } }
     }
+    for (const f of app.querySelectorAll('form[data-form="custom"]')) drawFind(f);
     const whApi = (window.WH && window.WH.Tooltips) || window.$WowheadPower;
     if (whApi && whApi.refreshLinks) {
       try { whApi.refreshLinks(); } catch { /* ignore */ }
@@ -1443,6 +1562,21 @@
       if (C.wish[it.id]) delete C.wish[it.id]; else { C.wish[it.id] = true; delete C.skip[it.id]; }
       commit();
       toast(C.wish[it.id] ? `★ <b class="q${quality(it)}">${esc(it.name)}</b> is on your wishlist${G.approved ? ': your guild sees it' : ''}` : `Removed from your wishlist`);
+    },
+    ipick(b) {
+      const f = b.closest('form');
+      if (!f) return;
+      const x = { id: Number(b.dataset.id), n: b.dataset.n, q: clampInt(b.dataset.q, 0, 7), i: b.dataset.i || null };
+      pickItem(f, x);
+      f.elements.name.focus({ preventScroll: true }); // Enter now adds it
+    },
+    iclear(b) {
+      const f = b.closest('form');
+      if (!f) return;
+      clearPick(f);
+      f.elements.name.value = '';
+      f.elements.name.focus();
+      drawFind(f);
     },
     delcustom(b) {
       const it = findItem(b.dataset.id);
@@ -1614,10 +1748,20 @@
   });
   app.addEventListener('input', e => {
     if (e.target.dataset.bind === 'notes') { C.notes = e.target.value; commit({ silent: true }); }
+    if (e.target.dataset.ifind != null) { clearPick(e.target.form); drawFind(e.target.form, { typing: true }); }
   });
   app.addEventListener('keydown', e => {
     if (e.key === 'Enter' && e.target.dataset.bind === 'charName') e.target.blur();
+    if (e.key === 'Enter' && e.target.dataset.ifind != null && !e.target.form.elements.wh.value) {
+      // Enter takes the first match; the next Enter adds it
+      const first = e.target.form.querySelector('[data-act="ipick"]:not([disabled])');
+      if (first) { e.preventDefault(); actions.ipick(first); }
+    }
   });
+  app.addEventListener('toggle', e => {
+    const d = e.target;
+    if (d.dataset && d.dataset.fold) { if (d.open) UI.folds.add(d.dataset.fold); else UI.folds.delete(d.dataset.fold); }
+  }, true);
 
   app.addEventListener('submit', async e => {
     const f = e.target;
@@ -1686,26 +1830,34 @@
       commit({ id: c.id });
       toast(`Welcome, <b style="color:${classColor(c.cls)}">${esc(c.name)}</b>!`);
     } else if (kind === 'custom') {
-      const wh = parseInt(data.wh, 10) || null;
+      const slot = data.slot;
+      if (!SLOT_BY_KEY[slot]) return;
+      let name = String(data.name || '').trim();
+      let wh = parseInt(data.wh, 10) || null;
+      let q = data.q !== '' && data.q != null ? clampInt(data.q, 0, 7) : null;
+      let icon = String(data.icon || '').replace(/[^a-z0-9_-]/gi, '') || null;
+      if (!wh && whIdOf(name)) { wh = whIdOf(name); name = ''; } // a pasted link that wasn't looked up yet
+      if (!wh && name) { // typed the exact name of a guide item without picking it
+        const e = itemIndex().find(x => x.key === normName(name) && fitsSlot(x, slot));
+        if (e) { wh = e.id; q = e.q; icon = e.i; name = e.n; }
+      }
+      if (!wh && !name) return;
+      if (wh && onMyList(wh, slot)) { toast('That item is already on your list'); return; }
       const item = {
-        id: 'c' + Date.now().toString(36), name: String(data.name).trim().slice(0, 60), slot: data.slot,
+        id: 'c' + Date.now().toString(36), name: name.slice(0, 60), slot,
         r: RANKS[data.r] ? data.r : 'BiS', wh,
         instName: String(data.instName || '').trim().slice(0, 40) || 'Custom',
         bossName: String(data.bossName || '').trim().slice(0, 40),
       };
-      if (!item.name || !SLOT_BY_KEY[item.slot]) return;
-      let found = !wh;
-      if (wh) {
-        try {
-          const res = await fetch(`https://nether.wowhead.com/forever/tooltip/item/${wh}`);
-          if (res.ok) {
-            const j = await res.json();
-            item.q = Number(j.quality ?? 1);
-            item.icon = String(j.icon || '').replace(/[^a-z0-9_-]/gi, '') || undefined;
-            found = true;
-          }
-        } catch { /* offline or blocked: keep question-mark icon */ }
+      f.reset(); clearPick(f); // the form keeps typed values across re-renders: empty it first
+      let found = !wh || (q != null && !!icon);
+      if (wh && !found) {
+        const r = await whLookup(wh);
+        if (r) { q = r.q; icon = r.i; if (!item.name) item.name = r.n; found = true; }
       }
+      if (q != null) item.q = q;
+      if (icon) item.icon = icon;
+      if (!item.name) item.name = `Item #${wh}`;
       C.custom.push(item);
       commit();
       toast(found
