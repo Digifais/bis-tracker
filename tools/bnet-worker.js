@@ -35,7 +35,8 @@
  * opens the site. For players who don't come back, add a Cron Trigger to this worker (Settings -> Triggers -> Cron
  * Triggers, e.g. "0 4 * * *": every day at 04:00 UTC). It signs in to Firebase as the account "svc-bnet-cleanup" (claim
  * cleanup: true), which firestore.rules lets do two things only: list the bnet documents (their expireAt) and delete
- * the ones past it. It logs { seen, deleted }.
+ * the ones past it. It logs { seen, deleted, failed }; a run that fails shows as an error under the worker's past cron
+ * events. It stays within the free plan's 50 requests a run: 6000 documents a day at most, the rest the next day.
  */
 
 const REGIONS = ['us', 'eu', 'kr', 'tw'];
@@ -122,16 +123,19 @@ export default {
     return reply(status, body);
   },
 
-  // The Cron Trigger: delete Battle.net data past its expiry
-  async scheduled(event, env, ctx) {
-    ctx.waitUntil(cleanup(env).then(
-      r => console.log('bnet clean-up', JSON.stringify(r)),
-      e => console.log('bnet clean-up failed:', String((e && e.message) || e))));
+  // The Cron Trigger: delete Battle.net data past its expiry. A failed run throws, so it shows as an error under the
+  // worker's past cron events (and in its logs).
+  async scheduled(event, env) {
+    let r;
+    try { r = await cleanup(env); } catch (e) { console.log('bnet clean-up failed:', String((e && e.message) || e)); throw e; }
+    console.log('bnet clean-up', JSON.stringify(r));
+    if (r.failed) throw new Error(`bnet clean-up: ${r.failed} not deleted (${r.why})`);
   },
 };
 
 const CLEANUP_UID = 'svc-bnet-cleanup';
 const PAGE = 300;
+const PAGES = 20; // a page costs two requests (list, delete); Cloudflare's free plan allows 50 per run
 async function cleanup(env) {
   if (!env.FIREBASE_SERVICE_ACCOUNT || !env.FIREBASE_WEB_API_KEY) throw new Error('not configured: FIREBASE_SERVICE_ACCOUNT and FIREBASE_WEB_API_KEY');
   // sign in as the clean-up account: a custom token, swapped for an ID token, which Firestore checks against firestore.rules
@@ -147,8 +151,9 @@ async function cleanup(env) {
   const auth = { Authorization: `Bearer ${idToken}` };
   const docs = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(signer.project)}/databases/(default)/documents`;
   const now = Date.now();
-  let after = null, seen = 0, deleted = 0, failed = 0;
-  for (let n = 0; n < 50; n++) {
+  let after = null, seen = 0, deleted = 0, failed = 0, more = false, why = null;
+  for (let n = 0; ; n++) {
+    if (n === PAGES) { more = true; break; } // the rest tomorrow
     // every users/{uid}/bnet document, only its expireAt, a page at a time
     const query = {
       from: [{ collectionId: 'bnet', allDescendants: true }],
@@ -160,17 +165,19 @@ async function cleanup(env) {
     const res = await fetch(`${docs}:runQuery`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ structuredQuery: query }) });
     if (!res.ok) throw new Error(`list ${res.status} ${(await res.text()).slice(0, 300)}`);
     const page = (await res.json()).map(x => x && x.document).filter(Boolean);
-    for (const d of page) {
-      seen++;
-      const exp = Date.parse(((d.fields || {}).expireAt || {}).timestampValue || '');
-      if (!(exp < now)) continue;
-      const del = await fetch(`https://firestore.googleapis.com/v1/${d.name}`, { method: 'DELETE', headers: auth });
-      if (del.ok) deleted++; else failed++;
+    seen += page.length;
+    const gone = page.filter(d => Date.parse(((d.fields || {}).expireAt || {}).timestampValue || '') < now).map(d => d.name);
+    if (gone.length) {
+      // the page's expired ones in one request, all or none: if the rules refuse one (say its player opened the site
+      // just now and it was refreshed), the page waits for the next run
+      const cm = await fetch(`${docs}:commit`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ writes: gone.map(name => ({ delete: name })) }) });
+      if (cm.ok) deleted += gone.length;
+      else { failed += gone.length; why = `delete ${cm.status} ${(await cm.text()).slice(0, 300)}`; }
     }
     if (page.length < PAGE) break;
     after = page[page.length - 1].name;
   }
-  return { seen, deleted, failed };
+  return { seen, deleted, failed, ...(more ? { more } : {}), ...(why ? { why } : {}) };
 }
 
 // An item's icon, from the media link Blizzard puts on each item. The link is only followed to Blizzard's own API,
