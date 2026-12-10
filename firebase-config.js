@@ -15,4 +15,4 @@ const FIREBASE_CONFIG = {
 // with an invite link. A UID is not secret: a non-founder sees theirs on the Guild tab, and all are in the Firebase
 // console under Authentication -> Users.
 // Keep this list the same as isFounder() in firestore.rules. An empty list lets anyone start a guild.
-const GUILD_FOUNDERS = ['LRlJvstO6TeaXPcfLXXc8Fp6XCG3'];
+const GUILD_FOUNDERS = ['bnet-131962126'];
