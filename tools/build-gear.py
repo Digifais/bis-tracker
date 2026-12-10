@@ -62,13 +62,15 @@ TOOLTIP_SLOT = {
 PROFESSION_SKILL = {164: 'Blacksmithing', 165: 'Leatherworking', 171: 'Alchemy', 197: 'Tailoring', 202: 'Engineering', 333: 'Enchanting'}
 PROFESSIONS = ['Blacksmithing', 'Leatherworking', 'Tailoring', 'Engineering', 'Enchanting', 'Alchemy']
 PVP_FACTIONS = {729, 730, 889, 890, 509, 510}
+PVP_NPCS = {13216, 13217, 13218, 13219}  # Alterac Valley quartermasters (Stormpike / Frostwolf supply officers)
+BG_ZONES = {2597, 3277, 3358}  # Alterac Valley, Warsong Gulch, Arathi Basin
 REALS_NPC, REALS_CURRENCY, REALS_ITEM = 227853, 3469, 226404
 # Hand-picked enchants in data.js (Shadow Priest) also need names and icons.
 EXTRA_ITEMS, EXTRA_SPELLS = {18330, 18173, 252487}, {1249057, 20014, 1220624, 1219580}
 # Zones named only in words in some guides.
 ZONE_NAMES = [('lower bosses', 1583), ('blackrock spire', 1583), ('upper blackrock', 1583), ('blackrock depths', 1584),
               ('dark coffer', 1584), ('secret safe', 1584), ('scholomance', 2057), ('stratholme', 2017),
-              ("sothos and jarien", 2017), ('dire maul', 2557), ('tribute', 2557), ('maraudon', 2100)]
+              ("sothos and jarien", 2017), ('dire maul', 2557), ('tribute', 2557), ('maraudon', 2100), ('blackmaw hold', 16554)]
 PVP_WORDS = re.compile(r'warsong|alterac valley|arathi basin|silverwing|defilers|league of arathor|frostwolf|stormpike|outriders|darkspear islands|honor\b')
 NPC_ZONE = {247207: 16554}  # Blackmaw Behemoth: Blackmaw Hold (Wowhead has no map for it)
 HORDE_FACTIONS = {510, 729, 889, 76, 81, 68, 530, 911}
@@ -154,6 +156,7 @@ def faction_of(text):
 
 def split_items(cell):
     """Return [(item_id, faction|None)] for an Item cell; handles 'A item / H item' cells."""
+    cell = re.sub(r'\(\s*with\s+\[item=\d+[^\]]*\]\s*\)', '', cell, flags=re.I)  # "(with [item=X])" names a set partner, not a pick
     found = []
     for m in re.finditer(r'\[item=(\d+)', cell):
         before = cell[max(0, m.start() - 120):m.start()]
@@ -196,7 +199,8 @@ def parse_source(cell):
         if cost: src['cost'] = cost
     elif 'darkmoon' in text:
         src = {'k': 'dmf'}
-    elif 'pvp' in text or any(f in PVP_FACTIONS for f in factions) or re.search(r'\brank \d+\b', text) or PVP_WORDS.search(text) or 'currency=1792' in cell:
+    elif 'pvp' in text or any(f in PVP_FACTIONS for f in factions) or re.search(r'\brank \d+\b', text) or PVP_WORDS.search(text) or 'currency=1792' in cell \
+            or set(npcs) & PVP_NPCS or (set(zones) & BG_ZONES and not quests and 'quest' not in text):
         src = {'k': 'pvp'}
     elif ids('spell', cell) or ids('skill', cell) or any(p.lower() in text for p in PROFESSIONS) or 'crafted' in text or 'enchanters' in text:
         prof = next((PROFESSION_SKILL[s] for s in ids('skill', cell) if s in PROFESSION_SKILL), None) \
@@ -277,8 +281,17 @@ def sub_section(base, label):
     return label
 
 
+def tag_tabs(md):
+    """Mark each [table] inside a [tab name="X"] with tab="X" (Survival Hunter: "Full Melee" / "Melee Weaving" builds)."""
+    def one(m):
+        return re.sub(r'\[table\b', '[table tab="%s"' % m.group(1).replace('"', ''), m.group(0))
+    return re.sub(r'\[tab name="([^"]*)"\].*?\[/tab\]', one, md, flags=re.S)
+
+
 def tables(md):
-    """Yield (section, enchant_ids, rows) for every ranked table under an h3 (or a slot-naming h4 in a weapon section)."""
+    """Yield (section, enchant_ids, head, rows, tab, base) for every ranked table under an h3
+    (or a slot-naming h4 in a weapon section). tab: the guide tab it sits in; base: its h3."""
+    md = tag_tabs(md)
     parts = re.split(r'(\[h[234][^\]]*\].*?\[/h[234]\])', md, flags=re.S)
     base = section = None
     ench = []
@@ -296,13 +309,14 @@ def tables(md):
         for q in re.findall(r'\[quote[^\]]*\](.*?)\[/quote\]', part, flags=re.S):
             if 'enchant' in q.lower():
                 ench += [('item', i) for i in ids('item', q)] + [('spell', i) for i in ids('spell', q)]
-        for tb in re.findall(r'\[table[^\]]*\](.*?)\[/table\]', part, flags=re.S):
+        for attrs, tb in re.findall(r'\[table([^\]]*)\](.*?)\[/table\]', part, flags=re.S):
+            tab = re.search(r'tab="([^"]*)"', attrs)
             rows = [re.findall(r'\[td[^\]]*\](.*?)\[/td\]', r, flags=re.S) for r in re.findall(r'\[tr\](.*?)\[/tr\]', tb, flags=re.S)]
             if not rows: continue
             head = [strip(c).lower() for c in rows[0]]
             if 'rank' not in head or 'item' not in head:
                 continue
-            yield section, ench, head, rows[1:]
+            yield section, ench, head, rows[1:], (tab.group(1) if tab else None), base
             ench = []
 
 
@@ -350,7 +364,7 @@ def main():
     for key in GUIDES:
         md, updated = guide_markup(key)
         rows_out, enchants = [], {}
-        for section, ench, head, rows in tables(md):
+        for section, ench, head, rows, tab, base in tables(md):
             sslot = section_slot(section)
             if ench and sslot:
                 enchants.setdefault(sslot, ench)
@@ -366,7 +380,7 @@ def main():
                     for iid, ifac in cell:
                         if ifac: pair_fac[iid] = ifac if pair_fac.get(iid, ifac) == ifac else ''  # '' = guides disagree
                 for iid, ifac in cell:
-                    rows_out.append({'id': iid, 'sec': section, 'sslot': sslot, 'r': rank, 'note': rank_note(r[ri]),
+                    rows_out.append({'id': iid, 'sec': section, 'sslot': sslot, 'r': rank, 'note': rank_note(r[ri]), 'tab': tab, 'base': base,
                                      'src': src, 'fac': ifac or rfac or src.get('fac')})
                     item_ids.add(iid)
                 if src.get('npc'): npc_ids.add(src['npc'])
@@ -419,6 +433,12 @@ def main():
     for key, (rows, enchants, updated) in raw.items():
         cls, label, role, path = GUIDES[key]
         best = {}
+        tabs_of = {}  # h3 -> its guide tabs, in order
+        for row in rows:
+            if row['tab']:
+                lst = tabs_of.setdefault(row['base'], [])
+                if row['tab'] not in lst: lst.append(row['tab'])
+        in_tabs = {}  # (id, slot) -> [(rank value, tab, h3)]
         for row in rows:
             m = meta['item'].get(row['id'])
             if not m:
@@ -437,12 +457,24 @@ def main():
             if src['k'] == 'other' and m['boe']:
                 src = {'k': 'boe'}
             k = (row['id'], slot)
+            if row['tab']: in_tabs.setdefault(k, []).append((RANK_VALUE[row['r']], row['tab'], row['base']))
             entry = {'id': row['id'], 'slot': slot, 'r': row['r'], 'src': src}
             if row['note']: entry['note'] = row['note']
             fac = row['fac'] or pair_fac.get(row['id']) or m.get('f')
             if fac: entry['fac'] = fac
             if k not in best or RANK_VALUE[row['r']] > RANK_VALUE[best[k]['r']]:
                 best[k] = entry
+        # Guides with build tabs (Survival: Full Melee / Melee Weaving) are merged into one list:
+        # an item that is only at its best rank in some tabs says which, unless the guide gave it a note already.
+        for k, seen in in_tabs.items():
+            e = best.get(k)
+            if not e or e.get('note'): continue
+            top = max(v for v, _, _ in seen)
+            base = seen[0][2]
+            tabs = tabs_of.get(base, [])
+            top_tabs = [t for t in tabs if any(v == top and tt == t for v, tt, _ in seen)]
+            if len(tabs) > 1 and top_tabs and len(top_tabs) < len(tabs):
+                e['note'] = ' / '.join(top_tabs)
         out[key] = {'cls': cls, 'spec': label, 'role': role, 'guide': WH + path, 'updated': updated,
                     'items': list(best.values()),
                     'enchants': {s: [[k, i] for k, i in lst] for s, lst in enchants.items()}}

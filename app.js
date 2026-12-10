@@ -225,6 +225,22 @@
   const findItem = (id, c = C) => allItems(c).find(i => String(i.id) === String(id));
   const rankV = it => (RANKS[it.r] || RANKS.Option).v;
   const isOwned = (it, c = C) => !!c.have[it.id];
+  // Some one-handers are on both the main-hand and the off-hand list. One copy fills one hand; have[id] === 2 means you have two.
+  const HAND_KEYS = ['mainhand', 'offhand'];
+  const hasTwo = (it, c = C) => c.have[it.id] === 2;
+  const infoFor = key => (activeSlots().some(s => s.key === key) ? slotInfo(key) : null);
+  const sameId = (a, b) => a != null && b != null && String(a) === String(b);
+  function handPicks(c = C) {
+    // the best way to wear what you own in your two hands, a single copy in one hand only (ties: main hand first)
+    const own = k => allItems(c).filter(i => i.slot === k && isOwned(i, c));
+    let best = { v: -1, mainhand: null, offhand: null };
+    for (const a of [...own('mainhand'), null]) for (const b of [...own('offhand'), null]) {
+      if (a && b && sameId(a.id, b.id) && !hasTwo(a, c)) continue;
+      const v = (a ? rankV(a) : 0) + (b ? rankV(b) : 0);
+      if (v > best.v) best = { v, mainhand: a ? a.id : null, offhand: b ? b.id : null };
+    }
+    return best;
+  }
   const isSkipped = (it, c = C) => !!c.skip[it.id];
   const isWished = (it, c = C) => !!c.wish[it.id];
   const isExcluded = (it, c = C) => !!(it.cat && c.rules[it.cat]);
@@ -247,23 +263,28 @@
   function slotInfo(key, c = C) {
     const cap = SLOT_BY_KEY[key].cap;
     const items = allItems(c).filter(i => i.slot === key);
-    const owned = items.filter(i => isOwned(i, c)).sort(byRank);
+    // your only copy of an item that is in your other hand doesn't count here: you'd need a second one
+    const other = key === 'mainhand' ? 'offhand' : key === 'offhand' ? 'mainhand' : null;
+    const taken = other && c.weapon !== '2h' ? handPicks(c)[other] : null;
+    const has = i => isOwned(i, c) && !(sameId(i.id, taken) && !hasTwo(i, c));
+    const second = items.filter(i => isOwned(i, c) && !has(i));
+    const owned = items.filter(has).sort(byRank);
     const equipped = owned.slice(0, cap);
     const worst = equipped.length < cap ? 0 : rankV(equipped[cap - 1]);
-    const pool = items.filter(i => isOwned(i, c) || isPursuable(i, c)).sort(byRank);
+    const pool = items.filter(i => has(i) || isPursuable(i, c)).sort(byRank);
     const target = pool.slice(0, cap).map(rankV);
     const posDone = [];
     for (let i = 0; i < cap; i++) posDone.push(target[i] === undefined ? true : !!equipped[i] && rankV(equipped[i]) >= target[i]);
-    const open = items.filter(i => !isOwned(i, c) && isPursuable(i, c));
+    const open = items.filter(i => !has(i) && isPursuable(i, c));
     const upgrades = open.filter(i => rankV(i) > worst).sort(byRank);
     const sidegrades = worst > 0 ? open.filter(i => rankV(i) === worst).sort(byRank) : [];
-    return { key, cap, items, owned, equipped, worst, target, posDone, done: posDone.filter(Boolean).length, upgrades, sidegrades };
+    return { key, cap, items, owned, equipped, worst, target, posDone, done: posDone.filter(Boolean).length, upgrades, sidegrades, has, second };
   }
   function allSlotInfo(c = C) { return Object.fromEntries(activeSlots(c).map(s => [s.key, slotInfo(s.key, c)])); }
 
   function itemStatus(it, inf) {
     if (inf.equipped.includes(it)) return ['equipped', 'Equipped'];
-    if (isOwned(it)) return ['bags', 'In bags'];
+    if (inf.has(it)) return ['bags', 'In bags'];
     if (isExcluded(it)) return ['excluded', RULE_BY_KEY[it.cat].short];
     if (isSkipped(it)) return ['skipped', 'Skipped'];
     if (inf.upgrades.includes(it)) return ['upgrade', 'Upgrade'];
@@ -424,8 +445,8 @@
   const specsText = c => esc(specLabel(c.cls, c.spec)) + (c.spec2 ? ` / ${esc(specLabel(c.cls, c.spec2))}` : '');
   const charLine = c => `Level 60 ${esc(RACES[c.race].name)} <span class="cls" style="color:${classColor(c.cls)}">${esc(CLASSES[c.cls].name)}</span> · <span class="spec">${specsText(c)}</span>`;
   const specIcon = (cls, spec) => SPEC_ICONS[`${cls}-${spec}`] || 'inv_misc_questionmark';
-  function wishBtn(it) {
-    if (it.custom || isOwned(it)) return '';
+  function wishBtn(it, inf) {
+    if (it.custom || (inf ? inf.has(it) : isOwned(it))) return '';
     const on = isWished(it);
     return `<button class="star ${on ? 'on' : ''}" data-act="wish" data-id="${esc(it.id)}" aria-pressed="${on}" title="${on ? 'On your wishlist (your guild sees this)' : 'Add to your wishlist so your guild sees you want it'}">★</button>`;
   }
@@ -564,27 +585,29 @@
 
   function itemRow(it, inf) {
     const [st, label] = itemStatus(it, inf);
-    const owned = isOwned(it);
+    const owned = inf.has(it);
+    const second = inf.second.includes(it);
     const skipBtn = (!isExcluded(it) && !owned)
       ? `<button class="btn dark sm" data-act="skip" data-id="${esc(it.id)}" title="${isSkipped(it) ? 'Put back on your list' : "Not going for this one (too hard, don't want it…)"}">${isSkipped(it) ? 'Unskip' : 'Skip'}</button>` : '';
     const delBtn = it.custom ? `<button class="btn dark sm" data-act="delcustom" data-id="${esc(it.id)}" title="Remove custom item">Remove</button>` : '';
     return `<div class="irow st-${st}">
       ${slotIcon(it)}
       <div>
-        <div class="ititle">${itemLink(it)} ${rankBadge(it.r)} <span class="status">${esc(label)}</span></div>
+        <div class="ititle">${itemLink(it)} ${rankBadge(it.r)} <span class="status">${esc(label)}${second ? ' · 2nd copy' : ''}</span></div>
+        ${second ? `<div class="isrc">You have one, in your other hand. Tick ✓ when you get a second.</div>` : ''}
         <div class="isrc">${sourceHTML(it)}</div>
       </div>
       <div class="iact">
-        ${skipBtn}${delBtn}${wishBtn(it)}
-        <button class="check ${owned ? 'on' : ''}" data-act="have" data-id="${esc(it.id)}" aria-pressed="${owned}" title="${owned ? 'I have this' : 'Mark as obtained'}">✓</button>
+        ${skipBtn}${delBtn}${wishBtn(it, inf)}
+        <button class="check ${owned ? 'on' : ''}" data-act="have" data-id="${esc(it.id)}" data-slot="${esc(it.slot)}" aria-pressed="${owned}" title="${owned ? (hasTwo(it) ? 'I have two' : 'I have this') : second ? 'Got a second one' : 'Mark as obtained'}">✓</button>
       </div>
     </div>`;
   }
 
   function renderSlotPanel(inf) {
     const name = slotName(inf.key);
-    const main = inf.items.filter(i => !isExcluded(i) || isOwned(i)).sort(byRank);
-    const excluded = inf.items.filter(i => isExcluded(i) && !isOwned(i)).sort(byRank);
+    const main = inf.items.filter(i => !isExcluded(i) || inf.has(i)).sort(byRank);
+    const excluded = inf.items.filter(i => isExcluded(i) && !inf.has(i)).sort(byRank);
     const catsIn = list => [...new Set(list.map(i => RULE_BY_KEY[i.cat].short))];
     const allDone = inf.done === inf.cap;
     const verdict = allDone
@@ -626,12 +649,12 @@
     const quest = !it.custom && it.src.k === 'quest' && it.src.quest ? ` · <span class="chip quest">Quest: ${questLink(it.src.quest)}</span>` : '';
     const rep = e.replaces ? ` · <span class="rep">replaces ${esc(e.replaces.name)}</span>` : '';
     return `<div class="prow ${e.side ? 'side' : ''} ${canBuy ? 'can-buy' : ''}">
-      <button class="check" data-act="have" data-id="${esc(it.id)}" title="Got it!" aria-label="Got ${esc(it.name)}">✓</button>
+      <button class="check" data-act="have" data-id="${esc(it.id)}" data-slot="${esc(e.slot.key)}" title="Got it!" aria-label="Got ${esc(it.name)}">✓</button>
       ${slotIcon(it)}
       <div>${itemLink(it)}
-        <div class="meta">${esc(slotName(e.slot.key))}${it.cost ? ` · ${coin(it.cost)}${canBuy ? ' <b style="color:var(--gold)">can buy now!</b>' : ''}` : ''}${quest}${e.side ? ' · sidegrade' : ''}${rep}</div>
+        <div class="meta">${esc(slotName(e.slot.key))}${isOwned(it) && !hasTwo(it) && HAND_KEYS.includes(e.slot.key) ? ' · 2nd copy' : ''}${it.cost ? ` · ${coin(it.cost)}${canBuy ? ' <b style="color:var(--gold)">can buy now!</b>' : ''}` : ''}${quest}${e.side ? ' · sidegrade' : ''}${rep}</div>
       </div>
-      <div class="pright">${wishBtn(it)}${rankBadge(it.r)}</div>
+      <div class="pright">${wishBtn(it, infoFor(e.slot.key))}${rankBadge(it.r)}</div>
     </div>`;
   }
 
@@ -1374,8 +1397,28 @@
     have(b) {
       const it = findItem(b.dataset.id);
       if (!it) return;
+      const slot = b.dataset.slot || it.slot;
       const before = JSON.stringify({ have: C.have, skip: C.skip, wish: C.wish });
       const undo = () => { const o = JSON.parse(before); C.have = o.have; C.skip = o.skip; C.wish = o.wish; commit(); };
+      const doneMsg = (what) => {
+        const inf = slotInfo(slot);
+        return inf.done === inf.cap ? `${what}, ${esc(slotName(slot))} is done ✓` : `${what} looted!`;
+      };
+      const here = HAND_KEYS.includes(slot) && C.weapon !== '2h' ? slotInfo(slot) : null;
+      if (here && here.second.some(i => sameId(i.id, it.id))) { // you had one, in the other hand: this is the second
+        C.have[it.id] = 2;
+        delete C.skip[it.id];
+        delete C.wish[it.id];
+        commit();
+        toast(doneMsg(`A second <b class="q${quality(it)}">${esc(it.name)}</b>`), undo);
+        return;
+      }
+      if (C.have[it.id] === 2) {
+        C.have[it.id] = true;
+        commit();
+        toast(`Removed one <b class="q${quality(it)}">${esc(it.name)}</b>: you have one left`, undo);
+        return;
+      }
       if (C.have[it.id]) {
         delete C.have[it.id];
         commit();
@@ -1386,11 +1429,7 @@
       delete C.skip[it.id];
       delete C.wish[it.id];
       commit();
-      const inf = slotInfo(it.slot);
-      const msg = inf.done === inf.cap
-        ? `<b class="q${quality(it)}">${esc(it.name)}</b>, ${esc(slotName(it.slot))} is done ✓`
-        : `<b class="q${quality(it)}">${esc(it.name)}</b> looted!`;
-      toast(msg, undo);
+      toast(doneMsg(`<b class="q${quality(it)}">${esc(it.name)}</b>`), undo);
     },
     skip(b) {
       const it = findItem(b.dataset.id);
@@ -2074,7 +2113,8 @@
     c = L.chars[c.id] || c; // always the character itself, never the off-spec view
     const main = specNeeds(c);
     const off = c.spec2 ? specNeeds(asSpec(c, true)) : null;
-    const wish = Object.keys(c.wish).map(Number).filter(n => n && !c.have[n]);
+    const secondIds = new Set(c.weapon === '2h' ? [] : HAND_KEYS.flatMap(k => slotInfo(k, c).second.map(i => String(i.id))));
+    const wish = Object.keys(c.wish).map(Number).filter(n => n && (!c.have[n] || secondIds.has(String(n))));
     return {
       uid: uid(), charId: c.id, name: c.name, race: c.race, cls: c.cls, spec: c.spec, faction: factionOf(c),
       pct: main.p.pct, done: main.p.done, total: main.p.total, needs: [...main.needs], wish,
