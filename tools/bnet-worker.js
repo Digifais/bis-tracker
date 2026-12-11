@@ -630,7 +630,7 @@ const EV_TYPES = { raid: ['Raid', 0xff8000], dungeon: ['Dungeon', 0x3d9bff], pvp
 const CLASSES = ['warrior', 'paladin', 'hunter', 'rogue', 'priest', 'shaman', 'mage', 'warlock', 'druid'];
 const TANKS = new Set(['warrior-protection', 'paladin-protection', 'druid-feral-tank']);
 const HEALERS = new Set(['paladin-holy', 'priest-discipline', 'priest-holy', 'shaman-restoration', 'druid-restoration']);
-const MELEE = new Set(['warrior-arms', 'warrior-fury', 'paladin-retribution', 'rogue-assassination', 'rogue-combat', 'rogue-subtlety', 'shaman-enhancement', 'druid-feral-dps']);
+const MELEE = new Set(['warrior-arms', 'warrior-fury', 'paladin-retribution', 'rogue-assassination', 'rogue-combat', 'rogue-subtlety', 'shaman-enhancement', 'druid-feral-dps', 'hunter-survival']);
 const roleOf = (cls, spec) => (TANKS.has(`${cls}-${spec}`) ? 'tank' : HEALERS.has(`${cls}-${spec}`) ? 'healer' : 'dps');
 const specName = s => ({ 'feral-dps': 'Feral (cat)', 'feral-tank': 'Feral (bear)' }[s] || String(s || '').split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' '));
 const discordReady = env => !!(env.DISCORD_APP_ID && env.DISCORD_PUBLIC_KEY && env.DISCORD_BOT_TOKEN && env.FIREBASE_SERVICE_ACCOUNT && env.FIREBASE_WEB_API_KEY);

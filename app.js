@@ -18,7 +18,7 @@
   };
   const SU_STATUS = { yes: 'Coming', late: 'Late', maybe: 'Tentative', bench: 'Bench', no: 'Absent' };
   const SU_IN = ['yes', 'late']; // these take a spot in the raid
-  const MELEE = new Set(['warrior-arms', 'warrior-fury', 'paladin-retribution', 'rogue-assassination', 'rogue-combat', 'rogue-subtlety', 'shaman-enhancement', 'druid-feral-dps']);
+  const MELEE = new Set(['warrior-arms', 'warrior-fury', 'paladin-retribution', 'rogue-assassination', 'rogue-combat', 'rogue-subtlety', 'shaman-enhancement', 'druid-feral-dps', 'hunter-survival']);
   // Buffs that only reach your own party, so they matter for raid groups
   const PARTY_BUFFS = [
     { name: 'Battle Shout', icon: 'ability_warrior_battleshout', has: x => x.cls === 'warrior' },
@@ -3923,7 +3923,7 @@
     }
     saveComp(e, groups, c.pub);
   }
-  // Fill the free spots: a healer in each group first, then tanks, melee, hunters and casters, in sign-up order
+  // Fill the free spots: a healer in each group first, then tanks, melee (Survival hunters too), the other hunters and casters, in sign-up order
   function autoGroups(e) {
     const lu = lineup(e), c = compOf(e), groups = { ...c.groups }, n = groupCount(e, lu);
     const ok = new Set(signupsOf(e.id).map(x => x.uid));
