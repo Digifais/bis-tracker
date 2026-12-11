@@ -97,8 +97,8 @@ def main():
     else:
         if sections:
             n = len({x.split('\n', 1)[0].split(',')[0] for x in sections})
-            report.append('Wowhead changed %d guide%s since the gear lists were last built. **Merging this pull request '
-                          'publishes the new lists on the site.**' % (n, '' if n == 1 else 's'))
+            report.append('Wowhead changed %d guide%s since the gear lists were last built. **The guide check merges this '
+                          'pull request itself, which publishes the new lists on the site.**' % (n, '' if n == 1 else 's'))
             report += sections
         if meta_changed or other_meta:
             report.append('### Names and icons\n%s' % (

@@ -1,5 +1,6 @@
 # Once a day: download the Wowhead WoW: Forever BiS guides, rebuild gear.js and meta.js, and when the gear lists changed,
-# open a pull request that says what changed. Nothing goes live until the pull request is merged.
+# open a pull request that says what changed and merge it straight away, which publishes the new lists (the pull request
+# stays as the record). When a guide couldn't be read, nothing changes and the run fails instead.
 # Needs, once: Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and approve pull requests".
 name: Check the Wowhead guides
 
@@ -11,6 +12,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  pages: write # to rebuild the site after the merge
 
 concurrency:
   group: guide-check
@@ -85,3 +87,11 @@ jobs:
               exit 1
             }
           fi
+          # Merge it straight away (a few tries: GitHub may still be working out whether it can be merged)
+          for n in 1 2 3; do
+            gh pr merge "$BRANCH" --squash && break
+            [ $n = 3 ] && { echo "::error::Couldn't merge the pull request: it stays open, merge it by hand."; exit 1; }
+            sleep 15
+          done
+          # and have the site rebuilt, in case a merge made with this workflow's token doesn't start that by itself
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds" > /dev/null || echo "::warning::Couldn't start the site's rebuild: it happens with the next push."
