@@ -1,4 +1,4 @@
-/* Guild BiS Tracker (WoW: Forever) — app logic. No build step, no dependencies. */
+/* BiSbound (WoW: Forever) — app logic. No build step, no dependencies. */
 'use strict';
 (() => {
   // This page's version (app.js?v=N), to spot when a newer one is on the site.
@@ -666,7 +666,7 @@
     </select>`;
   }
 
-  const BRAND = `<div class="brand"><img src="icon-64.png?v=13" alt="" width="30" height="30"><span>BiS Tracker</span><small>for WoW: Forever</small></div>`;
+  const BRAND = `<div class="brand"><img src="icon-64.png?v=13" alt="" width="30" height="30"><span>BiSbound</span><small>for WoW: Forever</small></div>`;
   // Blizzard's fan site rules ask for their trademark and copyright notices on the site, and their API terms for Blizzard
   // to be named as the source of the character data (in the footer), without the site looking endorsed. The gear grades are Wowhead's
   // (ZAM Network, LLC owns Wowhead's content), so they are credited too.
@@ -1494,7 +1494,7 @@
     const point = (icon, title, text) => `<div class="lpoint"><img src="${ICON(icon)}" alt=""><div><b>${title}</b><span>${text}</span></div></div>`;
     return `<section class="frame landing">
       <img class="llogo" src="icon-192.png?v=13" alt="" width="96" height="96">
-      <h1>BiS Tracker</h1>
+      <h1>BiSbound</h1>
       <p class="ltag">Pre-raid Best-in-Slot for WoW: Forever, for you and your guild</p>
       <div class="lclasses">${Object.keys(CLASSES).map(k => `<img src="${ICON('classicon_' + k, 'medium')}" alt="" title="${esc(CLASSES[k].name)}">`).join('')}</div>
       ${invite}
@@ -2048,12 +2048,12 @@
       return;
     }
     if (cloudReady && !cloud.user && !cloud.loading) {
-      document.title = 'BiS Tracker';
+      document.title = 'BiSbound';
       app.innerHTML = renderLanding() + foot;
       return;
     }
     if (!C) {
-      document.title = 'BiS Tracker';
+      document.title = 'BiSbound';
       app.innerHTML = BRAND + renderFirstChar() + foot;
       return;
     }
@@ -2067,7 +2067,7 @@
     else if (UI.tab === 'sim') body = renderSim();
     else if (UI.tab === 'guild') body = renderGuild();
     else body = renderSettings();
-    document.title = `${C.name} · BiS Tracker`;
+    document.title = `${C.name} · BiSbound`;
     app.innerHTML = `
       ${BRAND}
       ${renderHeader(p)}
@@ -3060,7 +3060,7 @@
     return `${cloud.status === 'error' ? `<div class="syncstate error">${esc(cloud.msg)}</div>` : ''}
       <p>Sign in with Battle.net on every computer you play on and your characters follow you. Nothing to copy or paste. Only you can see your progress; your guild sees what you share there.</p>
       <div class="row">${BNET_SIGNIN()}</div>
-      <p class="fineprint">Battle.net asks you once to allow the BiS Tracker. Use the same Battle.net account on every computer. ${BNET_NOTE}</p>`;
+      <p class="fineprint">Battle.net asks you once to allow BiSbound. Use the same Battle.net account on every computer. ${BNET_NOTE}</p>`;
   }
 
   /* ---------- guild sync ---------- */
@@ -3200,7 +3200,7 @@
     await setProfile({ guild: gid });
     UI.join = null;
     history.replaceState(null, '', tabHash());
-    toast('Request sent. You can use the tracker as usual while you wait.');
+    toast('Request sent. You can use BiSbound as usual while you wait.');
   }
   const setMember = (m, data) => fb.fsM.setDoc(ref('guilds', G.gid, 'members', m), data, { merge: true });
   async function removeMember(m) {
@@ -3286,7 +3286,7 @@
     if (!document.getElementById('updatebar')) {
       const bar = document.createElement('div');
       bar.id = 'updatebar'; bar.className = 'updatebar'; bar.setAttribute('role', 'status');
-      bar.innerHTML = '<span>A new version of the BiS Tracker is out.</span><button class="btn sm" type="button">Reload</button>';
+      bar.innerHTML = '<span>A new version of BiSbound is out.</span><button class="btn sm" type="button">Reload</button>';
       bar.querySelector('button').onclick = () => location.reload();
       document.body.appendChild(bar);
     }

@@ -1,4 +1,4 @@
-# Guild BiS Tracker
+# BiSbound
 
 A Classic-styled pre-raid Best-in-Slot tracker for WoW: Forever, for every class and spec, for you and your guild.
 

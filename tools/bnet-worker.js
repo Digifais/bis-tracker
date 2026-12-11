@@ -1,6 +1,6 @@
-/* Battle.net for the BiS Tracker: a Cloudflare Worker.
+/* Battle.net for BiSbound: a Cloudflare Worker.
  *
- * The tracker is a static site, so it can't keep a secret. This worker holds the keys and does two things: sign players
+ * BiSbound is a static site, so it can't keep a secret. This worker holds the keys and does two things: sign players
  * in with Battle.net, and read the gear a WoW: Forever character is wearing. Once a day it also deletes Battle.net data
  * that is past its expiry (see Clean-up below). Paste it into a Worker in the Cloudflare dashboard and set:
  *   BLIZZARD_CLIENT_ID        your client's ID from https://develop.battle.net/access/clients
@@ -294,13 +294,13 @@ function returnTo(raw, allowed) {
 }
 const stateKey = env => crypto.subtle.importKey('raw', enc('bnet-signin-state:' + env.BLIZZARD_CLIENT_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
 const page = (status, text) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>BiS Tracker sign-in</title><body style="font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem">${text}</body>`,
+<title>BiSbound sign-in</title><body style="font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem">${text}</body>`,
   { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
 const back = (to, hash) => new Response(null, { status: 302, headers: {
   Location: `${to}#${hash}`, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
   'Set-Cookie': `${COOKIE}=; Max-Age=0; Path=/callback; Secure; HttpOnly; SameSite=Lax`,
 } });
-const AGAIN = 'Go back to the BiS Tracker and click "Sign in with Battle.net" again.';
+const AGAIN = 'Go back to BiSbound and click "Sign in with Battle.net" again.';
 
 // Step 1: off to Battle.net. The state carries the page to return to, signed so it can't be changed on the way, and a
 // random number that must match a cookie in this browser: a sign-in can only finish in the browser that started it.
@@ -308,7 +308,7 @@ async function login(req, env, allowed) {
   const lq = new URL(req.url).searchParams;
   const to = returnTo(lq.get('to'), allowed);
   const chars = lq.get('chars') === '1';
-  if (!to) return page(400, `This sign-in link doesn't come from the BiS Tracker. ${AGAIN}`);
+  if (!to) return page(400, `This sign-in link doesn't come from BiSbound. ${AGAIN}`);
   if (!env.BLIZZARD_CLIENT_ID || !env.BLIZZARD_CLIENT_SECRET || !env.FIREBASE_SERVICE_ACCOUNT) return back(to, 'bnet-error=not-configured');
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
   const body = b64url(enc(JSON.stringify({ to, n: nonce, t: Date.now(), ...(chars ? { c: 1 } : {}) })));

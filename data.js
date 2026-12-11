@@ -1,4 +1,4 @@
-/* Hand-written data for the guild BiS tracker (WoW: Forever).
+/* Hand-written data for BiSbound (WoW: Forever).
  * The gear lists per spec are generated into gear.js by tools/build-gear.py from the Wowhead guides;
  * names, icons and zones come from meta.js. This file holds everything that is not in the guides.
  */
