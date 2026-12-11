@@ -691,7 +691,13 @@ footer.foot dd { margin: 0; line-height: 1.4; color: #a39883; }
 .ltag { margin: 0 0 1rem; font: 500 1.0625rem 'Alegreya SC', serif; color: var(--muted); }
 .lclasses { display: flex; justify-content: center; gap: 0.375rem; flex-wrap: wrap; }
 .lclasses img { width: 1.875rem; height: 1.875rem; border-radius: 50%; box-shadow: 0 0 0 1px #000, 0 0 0 2px var(--bronze); }
-.lpoints { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.875rem; margin: 1.125rem 0 1.5rem; text-align: left; }
+.lpoints { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.875rem; margin: 0.75rem 0 0.5rem; text-align: left; }
+.lgroup { display: flex; align-items: center; gap: 0.75rem; margin: 1.75rem 0 0; font: 700 1rem 'Cinzel', serif; color: var(--gold); letter-spacing: .04em; }
+.lgroup::before, .lgroup::after { content: ''; flex: 1; height: 1px; background: linear-gradient(90deg, transparent, rgba(184, 150, 46, .6)); }
+.lgroup::after { background: linear-gradient(90deg, rgba(184, 150, 46, .6), transparent); }
+.landing .lsignin { margin-top: 1.125rem; }
+.lrules { margin: 1rem auto 0; max-width: 34rem; }
+.landing.lhome { max-width: 60rem; }
 .lpoint { display: flex; gap: 0.625rem; align-items: flex-start; padding: 0.625rem; border: 1px solid rgba(107, 85, 50, .35); border-radius: 0.375rem; background: rgba(0,0,0,.25); }
 .lpoint img { width: 2.5rem; height: 2.5rem; border-radius: 0.3125rem; box-shadow: 0 0 0 1px #000; flex: none; }
 .lpoint b { display: block; font: 700 0.9375rem 'Alegreya SC', serif; color: var(--gold-2); }

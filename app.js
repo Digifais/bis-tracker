@@ -1540,23 +1540,34 @@
     const msg = cloud.status === 'error' ? `<p class="syncstate error">${esc(cloud.msg)}</p>`
       : cloud.status === 'syncing' ? `<p class="muted">${esc(cloud.msg)}</p>` : '';
     const point = (icon, title, text) => `<div class="lpoint"><img src="${ICON(icon)}" alt=""><div><b>${title}</b><span>${text}</span></div></div>`;
-    return `<section class="frame landing">
+    return `<section class="frame landing lhome">
       <img class="llogo" src="icon-192.png?v=13" alt="" width="96" height="96">
       <h1>BiSbound</h1>
-      <p class="ltag">Pre-raid and raid Best-in-Slot for WoW: Forever, for you and your guild</p>
+      <p class="ltag">Your gear, your loot and your raid nights in WoW: Forever, for you and your guild</p>
       <div class="lclasses">${Object.keys(CLASSES).map(k => `<img src="${ICON('classicon_' + k, 'medium')}" alt="" title="${esc(CLASSES[k].name)}">`).join('')}</div>
       ${invite}
-      <div class="lpoints">
-        ${point('inv_helmet_62', 'Your BiS list', 'Every class and spec, from the Wowhead guides. Tick what you have and see what to chase next.')}
-        ${point('inv_misc_map_01', 'Loot plan', 'All your open upgrades per dungeon and boss, with the best runs first.')}
-        ${point('inv_banner_02', 'Your guild', 'See who needs what from each boss, with everyone&#39;s wishlist.')}
-      </div>
       <div class="lsignin">
         ${SITE ? `<p class="lguild">For members of <b>${esc(SITE.name)}</b>${SITE.region ? ` (${esc(SITE.region.toUpperCase())})` : ''}</p>` : ''}
         ${BNET_SIGNIN(true)}
         ${msg}
         <p class="fineprint">Use the Battle.net account you play WoW with${SITE ? ': Battle.net shows BiSbound which guild your characters are in' : ''}. Your characters are saved to it, so they follow you to every computer. Your guild sees your characters and wishlist, not your BattleTag. ${BNET_NOTE}</p>
       </div>
+      <h2 class="lgroup"><span>For you</span></h2>
+      <div class="lpoints">
+        ${point('inv_helmet_62', 'Best-in-Slot lists', 'Every class and spec from the Wowhead guides: pre-raid, and raid where the guide ranks it. Click a slot for all your options.')}
+        ${point('inv_misc_gear_01', 'Battle.net sync', 'Your characters come in with race, class and spec, and the gear you wear is ticked for you.')}
+        ${point('inv_misc_map_01', 'Loot plan', 'Every open upgrade by dungeon and boss, best runs first, plus vendors, quests, reputation, Tier 0.5 and the Darkmoon Faire.')}
+        ${point('ability_dualwield', 'Alts and dual spec', 'As many characters as you like, each with its own gear, rules and notes. An off spec gets its own list.')}
+        ${point('inv_misc_pocketwatch_01', 'Raid prep', 'A countdown to your next raid, a raid checklist for your class, and the enchants your guide recommends.')}
+        ${point('trade_engineering', 'Sim', 'Load your gear, what you wear or your BiS goal into WoWSims and sim your DPS, for the specs WoWSims covers.')}
+      </div>
+      <h2 class="lgroup"><span>For your guild</span></h2>
+      <div class="lpoints">
+        ${point('inv_letter_15', 'Raid calendar', 'Officers plan raids and other events, also weekly. Sign up with a character and spec; officers confirm or bench.')}
+        ${point('inv_box_01', 'Who needs what', 'Per dungeon and boss: everyone&#39;s upgrades and wishlists, so loot goes where it helps most.')}
+        ${point('inv_banner_02', 'Roster', 'Everyone&#39;s characters and how close each one is to BiS.')}
+      </div>
+      <p class="fineprint lrules">Set your own rules per character: no crafting, no BoE world drops, no PvP and more. Works on phone and PC.</p>
     </section>`;
   }
 
