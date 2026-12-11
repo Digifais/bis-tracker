@@ -1058,7 +1058,7 @@ function postOf(ev, sus, eid, cfg, role, now = Date.now()) {
     embeds: [{
       author: { name: typeName }, title: clip(String(ev.title), 250), url: evUrl(eid), color,
       description: desc.join('\n'), fields,
-      footer: { text: open ? 'Sign up with the buttons, or on BiSbound' : ev.signup ? 'Sign-ups are closed' : 'BiSbound' },
+      footer: { text: open ? 'Sign up with the buttons, or on BiSbound' : 'BiSbound' },
       timestamp: new Date(ev.start).toISOString(),
     }],
     components: rows,
@@ -1199,7 +1199,7 @@ async function remind(env, c, ev, post, now) {
     if (!lu.raid.length) return 0;
     users = lu.raid.map(x => did.get(x.uid)).filter(Boolean).slice(0, 80);
     const names = lu.raid.map(x => (did.get(x.uid) ? `<@${did.get(x.uid)}>` : `**${x.char}**`));
-    text = clip(`**${ev.title}** starts <t:${sec(ev.start)}:R>. Line-up: ${names.join(' ')}`, 1900) + `\n${jump}`;
+    text = clip(`**${ev.title}** at <t:${sec(ev.start)}:t> (<t:${sec(ev.start)}:R>). Line-up: ${names.join(' ')}`, 1900) + `\n${jump}`;
   }
   const r = await dapi(env, 'POST', `${hookUrl(hook)}?wait=true`, { content: text, username: 'BiSbound', avatar_url: `${SITE}icon-192.png`, allowed_mentions: { parse: [], users } }, false);
   if (!r.ok) throw new Error(`reminder ${r.status} ${(await r.text()).slice(0, 200)}`);
