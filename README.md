@@ -1,8 +1,8 @@
-# BiSbound
+<h1 align="center"><a href="https://digifais.github.io/bisbound/"><img src="brand/banner.jpg" alt="BiSbound: pre-raid Best-in-Slot for WoW: Forever" width="100%"></a></h1>
 
-A Classic-styled pre-raid Best-in-Slot tracker for WoW: Forever, for every class and spec, for you and your guild.
+<p align="center"><b><a href="https://digifais.github.io/bisbound/">digifais.github.io/bisbound</a></b></p>
 
-**Live:** https://digifais.github.io/bisbound/
+**BiSbound** is a Classic-styled pre-raid Best-in-Slot tracker for WoW: Forever, for every class and spec, for you and your guild. It is fan-made and not affiliated with or endorsed by Blizzard Entertainment or Wowhead.
 
 You sign in with your Battle.net account to use it. Your characters are saved to your account and follow you to every computer; signing out removes them from that computer until you sign in again.
 
@@ -16,6 +16,13 @@ You sign in with your Battle.net account to use it. Your characters are saved to
 
 Gear lists come from the [Wowhead class guides for WoW: Forever](https://www.wowhead.com/forever/guides/classes) (Phase 1).
 Quest and reputation items are filtered for your faction. Hidden items still show greyed out per slot.
+
+## Brand
+
+- **Name**: always written **BiSbound**: a capital B and S, a lowercase i, one word. Only addresses use lowercase `bisbound`, because the site's address only works in lowercase. On the site the name is written like an epic item link, **[BiSbound]**, in epic purple (`#b048f8`) set in [Marcellus](https://fonts.google.com/specimen/Marcellus).
+- **Icon**: the star crest, a gold four-point star with a cut purple gem, drawn as an epic item icon. `icon.svg` is the master drawing. `icon-32.png` and `icon-64.png` are the tab icons, `icon-192.png` is the logo, and `apple-touch-icon.png` is the home-screen icon (a full square, because phones round the corners themselves). `brand/banner.jpg` is the banner at the top of this page.
+- **Colours and fonts**: headings in gold (`#ffd100`) in Cinzel, text in Alegreya and Alegreya SC, the name in epic purple.
+- All of it is original: no Blizzard logos, icons or fonts.
 
 ## How it is built
 
