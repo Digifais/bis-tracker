@@ -332,11 +332,23 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--g
   mask-image: radial-gradient(circle, #000 30%, transparent 70%);
   -webkit-mask-image: radial-gradient(circle, #000 30%, transparent 70%);
 }
-.stat { position: relative; text-align: center; }
+/* the character in full, from Battle.net, behind the counts like the in-game character sheet. Blizzard draws it in the
+   middle of a wide 4:3 picture, so it's made taller than the column and centred on the figure */
+.doll-center img.body {
+  position: absolute; left: 50%; top: 50%; height: 140%; width: auto; max-width: none;
+  transform: translate(-50%, -50%); pointer-events: none; opacity: .9;
+}
+.doll-center.has-body::before { display: none; }
+.doll-center.has-body::after { /* fades it into the frame at the edges */
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse at 50% 50%, transparent 45%, rgba(8, 6, 12, .55) 85%);
+}
+.doll-center.has-body .stat span, .doll-center.has-body .legend { color: #e0d6c2; text-shadow: 0 1px 2px #000, 0 0 0.375rem #000, 0 0 0.75rem #000; } /* readable on top of the character */
+.stat { position: relative; text-align: center; z-index: 1; }
 .stat b { display: block; font: 900 1.875rem/1 'Cinzel', serif; color: var(--gold); text-shadow: 0 2px 0 #000, 0 0 0.875rem rgba(255, 200, 0, .3); }
 .stat span { font: 700 0.75rem 'Alegreya SC', serif; color: var(--muted); letter-spacing: .05em; }
 .stat.next b { font-size: 1.125rem; line-height: 1.2; }
-.legend { position: relative; display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.75rem; color: var(--muted); align-items: center; }
+.legend { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.75rem; color: var(--muted); align-items: center; }
 .legend i { display: inline-grid; position: static; width: 0.9375rem; height: 0.9375rem; font-size: 0.625rem; vertical-align: -2px; margin-right: 0.25rem; }
 .doll-bottom { grid-column: 1 / -1; display: flex; justify-content: center; gap: 1.375rem; flex-wrap: wrap; padding-top: 0.375rem; border-top: 1px solid rgba(107, 85, 50, .35); }
 .doll-bottom .dslot { flex-direction: column; text-align: center; gap: 0.25rem; width: 8rem; }

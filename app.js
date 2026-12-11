@@ -32,6 +32,9 @@
   const BNET_SIGNIN = big => `<button class="bnetbtn signin${big ? ' big' : ''}" data-act="signin">${BNET_LOGO}Sign in with Battle.net</button>`;
   const ICON = (name, size = 'large') => `https://wow.zamimg.com/images/wow/icons/${size}/${name}.jpg`;
   const AVATAR_URL = /^https:\/\/render\.worldofwarcraft\.com\/[\w./-]{1,200}\.(?:jpe?g|png)$/i; // a portrait from Battle.net
+  // The character in full: Battle.net's character media lists it as "main-raw", next to the portrait on Blizzard's render
+  // server and named after it (…-avatar.jpg, …-main-raw.png). Only a link, so it's kept and deleted with the portrait.
+  const bodyOf = c => c && AVATAR_URL.test(c.avatar || '') && /-avatar\.jpg$/.test(c.avatar) ? c.avatar.replace(/-avatar\.jpg$/, '-main-raw.png') : null;
   const ICON_NAME = /^[a-z0-9_-]{1,80}$/; // an icon as the Battle.net sync gives it: a file name, or for WoW: Forever a number
   // Wowhead's image server knows icons by name, Blizzard's by number (the icon's file id), in the same 56px size
   const syncIcon = i => /^\d+$/.test(i) ? `https://render.worldofwarcraft.com/icons/56/${i}.jpg` : ICON(i);
@@ -808,6 +811,7 @@
     const realsNeed = needReals(infos);
     const twoH = C.weapon === '2h';
     const wpn = twoH ? infos.twohand.equipped[0] : null;
+    const body = bodyOf(rawC());
     if (!infos[UI.slot]) UI.slot = 'head';
     return `
     <div class="char-layout">
@@ -816,7 +820,8 @@
         ${bnetBar()}
         <div class="doll">
           <div class="col left">${left.map(k => dollSlot(infos[k], 0, 'left')).join('')}</div>
-          <div class="doll-center">
+          <div class="doll-center${body ? ' has-body' : ''}">
+            ${body ? `<img class="body" src="${esc(body)}" alt="">` : ''}
             <div class="stat"><b>${p.done}/${p.total}</b><span${rawC().worn ? ' title="Counts the gear you ticked, in your bags too. The slots show what you wear."' : ''}>${goalOf(C).key === 'best' ? 'Slots at best' : `Slots at ${esc(goalOf(C).short)}`}${rawC().worn ? '<br>with your bags' : ''}</span></div>
             <div class="stat"><b>${p.ups}</b><span>Upgrades to chase</span></div>
             ${C.rules.reals || !realsNeed ? '' : `<div class="stat"><b>${C.reals}/${realsNeed}</b><span>Undermine Reals</span></div>`}
@@ -2398,6 +2403,7 @@
 
   app.addEventListener('error', e => {
     const i = e.target;
+    if (i.tagName === 'IMG' && i.classList.contains('body')) { i.parentElement.classList.remove('has-body'); i.remove(); return; } // no full-body picture: the usual background
     if (i.tagName !== 'IMG' || !i.dataset.fallback || i.getAttribute('src') === i.dataset.fallback) return;
     i.src = i.dataset.fallback; i.classList.remove('face');
     const b = i.parentElement && i.parentElement.querySelector('.specb'); if (b) b.remove();
