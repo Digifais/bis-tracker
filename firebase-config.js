@@ -11,8 +11,12 @@ const FIREBASE_CONFIG = {
   appId: '1:943195067809:web:b4d817358eef29986527e0',
 };
 
-// Accounts (Firebase user UIDs: "bnet-" + the Battle.net account id) that may start a guild; everyone else can only join
-// with an invite link. A UID is not secret: a non-founder sees theirs on the Guild tab, and all are in the Firebase
-// console under Authentication -> Users.
-// Keep this list the same as isFounder() in firestore.rules. An empty list lets anyone start a guild.
-const GUILD_FOUNDERS = ['bnet-131962126'];
+// The one guild this site is for. Only its members can use BiSbound: the Worker (tools/bnet-worker.js) checks the guild at
+// Battle.net sign-in and firestore.rules lets only them in. Keep the name the same in all three. Officers and the guild
+// leader come from the in-game ranks (OFFICER_RANK in the Worker).
+const SITE_GUILD = { name: 'High Grade Slackers', region: 'eu' };
+
+// The webmaster: always in, shown as Webmaster, with the guild leader's powers on the site. Their first visit sets up the guild page when there is none. A Firebase
+// user UID ("bnet-" + the Battle.net account id; not secret, it's in the Firebase console under Authentication -> Users).
+// Keep it the same as isWebmaster() in firestore.rules.
+const WEBMASTER = 'bnet-131962126';

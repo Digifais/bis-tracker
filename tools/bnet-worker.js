@@ -10,6 +10,9 @@
  *   FIREBASE_WEB_API_KEY      the apiKey from the site's firebase-config.js (plain text: it's public by design), for the
  *                             clean-up's sign-in
  *   ALLOWED_ORIGINS           optional: sites allowed to use it, comma-separated (default https://digifais.github.io)
+ *   GUILD_NAME, GUILD_REGION  optional: the one guild this site is for (default High Grade Slackers, eu)
+ *   OFFICER_RANK              optional: in-game ranks up to this number are officers on the site (default 1: rank 0 is
+ *                             the guild master, rank 1 the officers). Higher ranks are members.
  * The Blizzard client needs this worker's /callback address as a redirect URL, e.g.
  * https://bis-tracker-bnet.digifais.workers.dev/callback
  *
@@ -21,14 +24,25 @@
  * &chars=<base64url JSON>: the account's WoW: Forever characters [{ n: first name, s: surname, r: region, l: level,
  * c: class, ra: race, f: 'H' or 'A' }], or &chars=- when Blizzard shared none (the WoW profile wasn't allowed).
  *
- * Gear: GET /?region=eu&name=first-last  →  { name, region, level, avatar, talents, items: [{ slot, id, name, quality, icon, enchants: [effect ids] }] }
+ * Guild check: BiSbound is for one guild. At sign-in the worker looks up the guild of the account's WoW: Forever
+ * characters in GUILD_REGION (the 10 highest), and the guild's roster for their rank. The sign-in token always carries
+ * the claim gc: 1 (checked). For a member of the guild it also carries guild (the guild's name), bis (owner for rank 0,
+ * officer up to OFFICER_RANK, member below) and gchar (that character's name); when Battle.net didn't answer, gerr
+ * (profile: no WoW profile shared, blizzard: no answer). firestore.rules only lets in sign-ins with the guild's name, for
+ * 14 days. Battle.net only sees a guild change after the player logs out of the game.
+ * GET /guild?region=eu&name=first-last  →  { name, id, guild: { name, id }, rank, members } for one character: to check
+ * the setup (it's what the armory shows anyway). rank is null when the roster has no rank for it.
+ *
+ * Gear: GET /?region=eu&name=first-last, with the header Authorization: Bearer <Firebase ID token> of a player signed in
+ * to BiSbound  →  { name, region, level, avatar, talents, items: [{ slot, id, name, quality, icon, enchants: [effect ids] }] }
  * level is the character's level from its profile; avatar is the address of its portrait (its head, as Blizzard renders
  * it); talents are its talent sets [{ active, trees: [{ name, points }] }] (dual spec: two sets). Each is null if
  * Blizzard has none.
  * quality is 0 (poor) to 5 (legendary); icon is the icon as Blizzard names it: a file name (e.g. inv_helmet_29), or for WoW: Forever the icon's number
  * (e.g. 133152, served at https://render.worldofwarcraft.com/icons/56/133152.jpg); null if Blizzard has none;
  * enchants are the permanent ones only (no weapon oils or other temporary ones).
- * Errors: 400 bad-request, 403 origin, 404 not-found (no such character, or its profile isn't shared), 502 blizzard.
+ * Errors: 400 bad-request, 401 signin (no valid sign-in), 403 origin, 404 not-found (no such character, or its profile
+ * isn't shared), 502 blizzard.
  *
  * Clean-up: Blizzard's API terms allow keeping Battle.net data 30 days at most. The site keeps a character's Battle.net
  * data in users/{uid}/bnet/{charId} with an expireAt (29 days after it was fetched) and deletes it itself when a player
@@ -44,9 +58,13 @@ const SITE = 'https://digifais.github.io/bisbound/';
 const CACHE_MS = 5 * 60 * 1000; // the same character again within 5 minutes is answered from memory
 const NAME_PART = /^[\p{L}]{2,24}$/u;
 const QUALITY = { POOR: 0, COMMON: 1, UNCOMMON: 2, RARE: 3, EPIC: 4, LEGENDARY: 5, ARTIFACT: 6, HEIRLOOM: 7 };
+// The guild this site is for: keep the name the same as in firestore.rules and firebase-config.js.
+const GUILD = 'High Grade Slackers';
+const GUILD_REGION = 'eu';
+const GUILD_CHECKS = 10; // characters looked up at sign-in, highest level first: one request to Blizzard each
 
 let token = null;        // { value, until } — one token per worker instance, renewed shortly before it expires
-let signer = null;       // { email, key, project }: the service account that signs sign-in tokens
+let signer = null;       // { email, key (a promise), project }: the service account that signs sign-in tokens
 const recent = new Map(); // "region/name" → { at, status, body }
 const icons = new Map();  // item id → icon file name: icons don't change, so each is asked for once per worker instance
 
@@ -57,6 +75,8 @@ export default {
     const cors = {
       'Access-Control-Allow-Origin': allowed.includes(origin) ? origin : allowed[0],
       'Access-Control-Allow-Methods': 'GET, OPTIONS',
+      'Access-Control-Allow-Headers': 'Authorization',
+      'Access-Control-Max-Age': '86400',
       'Vary': 'Origin',
     };
     const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
@@ -77,6 +97,14 @@ export default {
     const parts = String(q.get('name') || '').trim().toLowerCase().split(/[\s-]+/).filter(Boolean);
     if (!REGIONS.includes(region) || parts.length !== 2 || !parts.every(p => NAME_PART.test(p))) return reply(400, { error: 'bad-request' });
     const slug = parts.join('-');
+
+    if (path === '/guild') {
+      if (!env.BLIZZARD_CLIENT_ID || !env.BLIZZARD_CLIENT_SECRET) return reply(502, { error: 'blizzard', detail: 'not-configured' });
+      const [st, out] = await guildLookup(env, region, slug);
+      return reply(st, out);
+    }
+    // Gear only for players signed in to BiSbound: the site sends its Firebase sign-in along.
+    if (!(await signedInUser(env, req))) return reply(401, { error: 'signin' });
 
     const key = `${region}/${slug}`;
     const hit = recent.get(key);
@@ -314,7 +342,8 @@ async function login(req, env, allowed) {
   const body = b64url(enc(JSON.stringify({ to, n: nonce, t: Date.now(), ...(chars ? { c: 1 } : {}) })));
   const sig = b64url(await crypto.subtle.sign('HMAC', await stateKey(env), enc(body)));
   const auth = new URL('https://oauth.battle.net/authorize');
-  auth.search = new URLSearchParams({ response_type: 'code', client_id: env.BLIZZARD_CLIENT_ID, redirect_uri: callbackUrl(req), scope: chars ? 'openid wow.profile' : 'openid', state: `${body}.${sig}` });
+  // the WoW profile always: the guild check needs the account's characters
+  auth.search = new URLSearchParams({ response_type: 'code', client_id: env.BLIZZARD_CLIENT_ID, redirect_uri: callbackUrl(req), scope: 'openid wow.profile', state: `${body}.${sig}` });
   return new Response(null, { status: 302, headers: {
     Location: auth.href, 'Cache-Control': 'no-store',
     'Set-Cookie': `${COOKIE}=${nonce}; Max-Age=${SIGNIN_MS / 1000}; Path=/callback; Secure; HttpOnly; SameSite=Lax`,
@@ -352,11 +381,107 @@ async function callback(req, env, allowed) {
   const id = String(who && (who.id != null ? who.id : who.sub) || '');
   if (!/^\d{1,20}$/.test(id)) return back(to, 'bnet-error=blizzard');
   const tag = who && typeof who.battletag === 'string' && who.battletag.length <= 40 ? who.battletag : null;
-  let token;
-  try { token = await customToken(env, 'bnet-' + id, tag ? { battletag: tag } : null); } catch { return back(to, 'bnet-error=signing'); }
-  if (!st.c) return back(to, 'bnet=' + token);
   const list = await foreverChars(access);
-  return back(to, `bnet=${token}&chars=${list ? b64url(enc(JSON.stringify(list))) : '-'}`);
+  let gm;
+  try { gm = await guildCheck(env, list); } catch (e) { console.log('guild check failed:', String((e && e.message) || e)); gm = { gerr: 'blizzard' }; }
+  if (gm.gerr) console.log('guild check:', gm.gerr);
+  let token;
+  try { token = await customToken(env, 'bnet-' + id, { ...(tag ? { battletag: tag } : {}), gc: 1, ...gm }); } catch { return back(to, 'bnet-error=signing'); }
+  if (!st.c) return back(to, 'bnet=' + token);
+  const shown = list && list.map(({ h, id: _, ...c }) => c); // the links and ids were for the guild check only
+  return back(to, `bnet=${token}&chars=${shown ? b64url(enc(JSON.stringify(shown))) : '-'}`);
+}
+
+// Is the player in the site's guild? Looks up the account's characters in the guild's region (highest level first) and
+// the guild's roster for their rank. {} when not, { gerr } when Battle.net didn't answer, else the claims to add.
+const sameName = (a, b) => typeof a === 'string' && a.trim().replace(/\s+/g, ' ').toLowerCase() === String(b).trim().replace(/\s+/g, ' ').toLowerCase();
+const guildName = env => String(env.GUILD_NAME || GUILD).trim().replace(/\s+/g, ' '); // also the claim: must match firestore.rules exactly
+const guildRegion = env => String(env.GUILD_REGION || GUILD_REGION).trim().toLowerCase();
+async function guildCheck(env, list) {
+  if (!list) return { gerr: 'profile' };
+  const name = guildName(env), region = guildRegion(env);
+  const officerRank = /^\d{1,2}$/.test(String(env.OFFICER_RANK || '').trim()) ? Number(env.OFFICER_RANK) : 1;
+  const mine = list.filter(c => c.r === region && c.h).sort((a, b) => b.l - a.l).slice(0, GUILD_CHECKS);
+  if (!mine.length) return {};
+  let bearer;
+  try { bearer = await getToken(env); } catch { return { gerr: 'blizzard' }; }
+  const sums = await Promise.all(mine.map(c => blizzardJson(blizzardUrl(c.h, region, '/profile/wow/character/'), bearer)));
+  if (!sums.some(Boolean)) return { gerr: 'blizzard' };
+  const hits = mine.map((c, i) => ({ c, s: sums[i] })).filter(x => x.s && x.s.guild && sameName(x.s.guild.name, name));
+  if (!hits.length) return {};
+  const roster = await rosterOf(hits[0].s.guild, region, bearer);
+  if (!roster) console.log('guild check: no roster, rank unknown');
+  let best = null;
+  for (const h of hits) {
+    const m = roster && roster.find(x => x.id === h.s.id);
+    const rank = m && m.rank != null ? m.rank : 99; // not on the roster (yet): a member
+    if (!best || rank < best.rank) best = { rank, c: h.c };
+  }
+  const bis = best.rank === 0 ? 'owner' : best.rank <= officerRank ? 'officer' : 'member';
+  return { guild: name, bis, gchar: `${best.c.n} ${best.c.s}`.slice(0, 40) };
+}
+
+// A guild's roster [{ id, name, rank }] from the guild a character summary names; null when Blizzard has none.
+async function rosterOf(g, region, bearer) {
+  const gurl = blizzardUrl(g && g.key && g.key.href, region, '/data/wow/guild/');
+  if (!gurl) return null;
+  const direct = new URL(gurl.href);
+  direct.pathname = direct.pathname.replace(/\/+$/, '') + '/roster';
+  let r = await blizzardJson(direct, bearer);
+  if (!r || !Array.isArray(r.members)) { // not next to the guild: follow the guild's own link
+    const gd = await blizzardJson(gurl, bearer);
+    const link = blizzardUrl(gd && gd.roster && gd.roster.href, region, '/data/wow/guild/');
+    r = link && link.href !== direct.href ? await blizzardJson(link, bearer) : null;
+  }
+  if (!r || !Array.isArray(r.members)) return null;
+  return r.members.map(m => ({ id: m && m.character && m.character.id, name: m && m.character && m.character.name, rank: m && Number.isInteger(m.rank) ? m.rank : null }))
+    .filter(m => m.id != null);
+}
+
+// GET /guild: one character's guild and rank, to check the setup.
+async function guildLookup(env, region, slug) {
+  let bearer;
+  try { bearer = await getToken(env); } catch { return [502, { error: 'blizzard', detail: 'token' }]; }
+  const s = await blizzardJson(new URL(`https://${region}.api.blizzard.com/profile/wow/character/${encodeURIComponent(slug)}?namespace=profile-forever-${region}&locale=en_US`), bearer);
+  if (!s) return [404, { error: 'not-found' }];
+  const g = s.guild || null;
+  const roster = g ? await rosterOf(g, region, bearer) : null;
+  const m = roster && roster.find(x => x.id === s.id);
+  return [200, { name: s.name || null, id: s.id ?? null, guild: g ? { name: g.name || null, id: g.id ?? null } : null, rank: m ? m.rank : null, members: roster ? roster.length : null }];
+}
+
+// The player's Firebase sign-in (an ID token from the site), checked against Google's public keys: its payload, or null.
+const JWKS_URL = 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
+let jwks = null; // { keys: Map kid → CryptoKey, until, at }
+async function googleKey(kid) {
+  const now = Date.now();
+  if (!jwks || now > jwks.until || (!jwks.keys.has(kid) && now - jwks.at > 60e3)) {
+    const res = await fetch(JWKS_URL);
+    if (res.ok) {
+      const age = /max-age=(\d+)/.exec(res.headers.get('Cache-Control') || '');
+      const data = await res.json();
+      const keys = new Map();
+      for (const k of data.keys || []) {
+        try { keys.set(k.kid, await crypto.subtle.importKey('jwk', k, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify'])); } catch { /* not a signing key */ }
+      }
+      jwks = { keys, at: now, until: now + Math.min(Number(age && age[1]) || 3600, 86400) * 1000 };
+    }
+  }
+  return (jwks && jwks.keys.get(kid)) || null;
+}
+async function signedInUser(env, req) {
+  const m = /^Bearer ([\w-]+)\.([\w-]+)\.([\w-]+)$/.exec(req.headers.get('Authorization') || '');
+  if (!m) return null;
+  try {
+    const project = loadSigner(env).project;
+    const head = JSON.parse(new TextDecoder().decode(unb64(m[1])));
+    const body = JSON.parse(new TextDecoder().decode(unb64(m[2])));
+    const now = Date.now() / 1000;
+    if (head.alg !== 'RS256' || !project || body.aud !== project || body.iss !== `https://securetoken.google.com/${project}`
+      || !(body.exp > now) || !(body.iat < now + 300) || typeof body.sub !== 'string' || !body.sub) return null;
+    const key = await googleKey(head.kid);
+    return key && await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, unb64(m[3]), enc(`${m[1]}.${m[2]}`)) ? body : null;
+  } catch { return null; }
 }
 
 // The account's WoW: Forever characters, for the site's character picker. Only characters Blizzard files under
@@ -383,24 +508,30 @@ async function foreverChars(bearer) {
     const n = text(c.name, 24), sur = text(c.surname, 24);
     const cls = text(c.playable_class && c.playable_class.name, 30), race = text(c.playable_race && c.playable_race.name, 30);
     if (!n || !sur || !cls || !race) continue;
-    out.push({ n, s: sur, r: a.region, l: Number.isInteger(c.level) ? c.level : 0, c: cls, ra: race, f: c.faction && c.faction.type === 'ALLIANCE' ? 'A' : 'H' });
+    out.push({ n, s: sur, r: a.region, l: Number.isInteger(c.level) ? c.level : 0, c: cls, ra: race, f: c.faction && c.faction.type === 'ALLIANCE' ? 'A' : 'H',
+      h: c.character.href, id: c.id }); // h and id: for the guild check, not sent to the site
   }
   return out.slice(0, 60);
 }
 
 // A Firebase custom token: a JWT signed by the service account, which Firebase accepts as "this is user <uid>".
-async function customToken(env, uid, claims) {
+function loadSigner(env) {
   if (!signer) {
     const sa = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT);
-    const der = unb64(String(sa.private_key || '').replace(/-----[A-Z ]+-----/g, '').replace(/\s+/g, ''));
-    const key = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
     if (!sa.client_email) throw new Error('no client_email');
-    signer = { email: sa.client_email, key, project: sa.project_id || null };
+    const der = unb64(String(sa.private_key || '').replace(/-----[A-Z ]+-----/g, '').replace(/\s+/g, ''));
+    // the key as a promise: imported once; a key that fails to import is tried again next time
+    const key = crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']).catch(e => { signer = null; throw e; });
+    signer = { email: sa.client_email, project: sa.project_id || null, key };
   }
+  return signer;
+}
+async function customToken(env, uid, claims) {
+  const key = await loadSigner(env).key;
   const now = Math.floor(Date.now() / 1000);
   const head = b64url(enc(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
   const body = b64url(enc(JSON.stringify({ iss: signer.email, sub: signer.email, aud: FIREBASE_AUD, iat: now, exp: now + 300, uid, ...(claims ? { claims } : {}) })));
-  const sig = b64url(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', signer.key, enc(`${head}.${body}`)));
+  const sig = b64url(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, enc(`${head}.${body}`)));
   return `${head}.${body}.${sig}`;
 }
 

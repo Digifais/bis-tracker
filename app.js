@@ -46,7 +46,16 @@
   const goalOf = c => GOAL_BY_KEY[c && c.goal] || GOALS[0];
   // the same character judged against the best you can get, whatever its goal (for the guild, so members compare)
   const strictView = c => new Proxy(c, { get: (t, k) => (k === 'goal' ? 'best' : t[k]) });
-  const STATUS_LABEL = { owner: 'Guild leader', officer: 'Officer', member: 'Member', pending: 'Waiting for approval' };
+  // webmaster: the site's maintainer (WEBMASTER): the guild leader's powers here, but not shown as guild leader
+  const STATUS_LABEL = { owner: 'Guild leader', webmaster: 'Webmaster', officer: 'Officer', member: 'Member', pending: 'Waiting for approval', blocked: 'Blocked' };
+  const STATUS_ORDER = { owner: 0, webmaster: 1, officer: 2, member: 3, blocked: 4 };
+  const approvedStatus = s => ['member', 'officer', 'owner', 'webmaster'].includes(s);
+  const leaderStatus = s => s === 'owner' || s === 'webmaster';
+  const statusChip = s => `<span class="chip ${s === 'member' ? '' : s === 'webmaster' ? 'webmaster' : 'rare'}">${esc(STATUS_LABEL[s] || s)}</span>`;
+  // The one guild this site is for, and the webmaster, who is always in (firebase-config.js). Without SITE_GUILD the site is open.
+  const SITE = typeof SITE_GUILD !== 'undefined' && SITE_GUILD && SITE_GUILD.name ? SITE_GUILD : null;
+  const WEBMASTER_UID = typeof WEBMASTER !== 'undefined' ? WEBMASTER : null;
+  const RECHECK_MS = 14 * 864e5; // a sign-in counts this long; signing in again checks the guild again (firestore.rules)
 
   // Character names in WoW: Forever have a first and a last name. firestore.rules allows the same length.
   const NAME_MAX = 40;
@@ -1144,7 +1153,7 @@
     UI.bnet = 'busy'; UI.bnetErr = ''; render();
     let res = null, body = {};
     try {
-      res = await fetch(bnetUrl(region, name));
+      res = await bnetFetch(bnetUrl(region, name));
       body = await res.json().catch(() => ({}));
     } catch { res = null; }
     UI.bnet = null;
@@ -1157,7 +1166,8 @@
         render();
       } else {
         render();
-        toast(`Couldn't get your gear from Battle.net${res ? ` (error ${res.status}${body.detail ? `, ${esc(String(body.detail))}` : ''})` : ''}. Try again in a minute.`);
+        toast(res && res.status === 401 ? 'Battle.net sync needs a fresh sign-in: sign out and sign in again, then sync.'
+          : `Couldn't get your gear from Battle.net${res ? ` (error ${res.status}${body.detail ? `, ${esc(String(body.detail))}` : ''})` : ''}. Try again in a minute.`);
       }
       return;
     }
@@ -1213,6 +1223,12 @@
   const BNET_KEEP = 29 * 864e5;  // a day under the 30: the Worker's clean-up runs once a day
   const BNET_STALE = 7 * 864e5;
   const bnetUrl = (region, name) => `${BNET_URL}?region=${encodeURIComponent(region)}&name=${encodeURIComponent(name.toLowerCase().replace(/ /g, '-'))}`;
+  // The Worker only answers players signed in here: the Firebase sign-in goes along.
+  async function bnetFetch(url) {
+    let t = null;
+    try { t = fb && fb.auth.currentUser ? await fb.auth.currentUser.getIdToken() : null; } catch { t = null; }
+    return fetch(url, t ? { headers: { Authorization: `Bearer ${t}` } } : undefined);
+  }
   const hasBnet = c => !!(c && (c.worn || c.avatar || c.level));
   function dropBnet(c) {
     c.worn = null; c.avatar = null; c.level = null; c.bnetAt = 0;
@@ -1239,7 +1255,7 @@
     const c = L.chars[id];
     if (!c || !BNET_URL || !bnetNameOk(bnetName(c))) return;
     let res = null, body = null;
-    try { res = await fetch(bnetUrl(c.region, bnetName(c))); body = res.ok ? await res.json() : null; } catch { res = null; }
+    try { res = await bnetFetch(bnetUrl(c.region, bnetName(c))); body = res.ok ? await res.json() : null; } catch { res = null; }
     const ch = L.chars[id];
     if (!ch) return;
     if (res && res.ok && body) applyBnet(ch, body);
@@ -1256,6 +1272,7 @@
     if (oldList) L.bnetChars = null;
     if (expired.length || oldList) { persist(); queuePush(); render(); }
     if (cloudReady && !cloud.user) return; // signed out: the characters here aren't shown, so no refresh
+    if (cloudReady && !hasAccess()) return; // not let in (yet): runs once the guild check lets you in
     const who = uid() || '';
     if (bnetRefreshed === who) return;
     bnetRefreshed = who;
@@ -1267,7 +1284,7 @@
   const houseWhenReady = () => { if (!cloud.user || (cloud.charsFresh && cloud.bnetFresh)) bnetHousekeeping(); };
 
   /* ---------- deleting your data ---------- */
-  const delWhat = () => `That's your characters, ${G.me && G.me.status === 'owner' && G.guild ? `your guild <b>${esc(G.guild.name)}</b> for all its members, ` : G.gid ? 'your entries in your guild, ' : ''}what Battle.net shared, and your sign-in here.`;
+  const delWhat = () => `That's your characters, ${G.me ? 'your entries in your guild, ' : ''}what Battle.net shared, and your sign-in here.`;
   function dataBox() {
     if (UI.deleting) return '<p class="muted">Deleting your data…</p>';
     if (UI.delAsk && cloud.user) {
@@ -1297,7 +1314,7 @@
     UI.deleting = true; UI.delAsk = false; render();
     clearTimeout(pushTimer); pushTimer = null; dirty.clear(); bnetDirty.clear(); profileDirty = false;
     try {
-      if (G.gid) { if (G.me && G.me.status === 'owner') await disbandGuild(); else await leaveGuild(); }
+      if (G.gid && G.me && G.me.status !== 'blocked') await leaveGuild(); // a block stays: it's the officers' record
       stopAll(gsubs); stopAll(gApprovedSubs); stopAll(subs);
       const ids = new Set([...Object.keys(L.chars), ...Object.keys(syncedIds()), ...Object.keys(cloud.bnetDocs)]);
       for (const id of ids) { await fb.fsM.deleteDoc(charRef(id)); await fb.fsM.deleteDoc(bnetRef(id)); }
@@ -1470,7 +1487,7 @@
     render();
     let res = null, body = null;
     try {
-      res = await fetch(`${BNET_URL}?region=${encodeURIComponent(x.region)}&name=${encodeURIComponent(`${x.first}-${x.last}`.toLowerCase())}`);
+      res = await bnetFetch(`${BNET_URL}?region=${encodeURIComponent(x.region)}&name=${encodeURIComponent(`${x.first}-${x.last}`.toLowerCase())}`);
       body = res.ok ? await res.json() : null;
     } catch { res = null; }
     if (!UI.pick || UI.pick.i !== i) return; // closed meanwhile
@@ -1535,10 +1552,48 @@
         ${point('inv_banner_02', 'Your guild', 'See who needs what from each boss, with everyone&#39;s wishlist.')}
       </div>
       <div class="lsignin">
+        ${SITE ? `<p class="lguild">For members of <b>${esc(SITE.name)}</b>${SITE.region ? ` (${esc(SITE.region.toUpperCase())})` : ''}</p>` : ''}
         ${BNET_SIGNIN(true)}
         ${msg}
-        <p class="fineprint">Use the Battle.net account you play WoW with. Your characters are saved to it, so they follow you to every computer. Your guild sees your characters and wishlist, not your BattleTag. ${BNET_NOTE}</p>
+        <p class="fineprint">Use the Battle.net account you play WoW with${SITE ? ': Battle.net shows BiSbound which guild your characters are in' : ''}. Your characters are saved to it, so they follow you to every computer. Your guild sees your characters and wishlist, not your BattleTag. ${BNET_NOTE}</p>
       </div>
+    </section>`;
+  }
+
+  // Signed in, but not let in: not in the guild, the guild check couldn't run, or it's time to check again.
+  function renderLocked(a) {
+    const g = `<b>${esc(SITE.name)}</b>`;
+    let text;
+    if (a === 'recheck') {
+      text = cloud.claims && cloud.claims.gc
+        ? `<p>Time to sign in again: every 14 days BiSbound checks with Battle.net that you're still in ${g}.</p>`
+        : `<p>BiSbound is now only for members of ${g}. Sign in again once, so Battle.net can show that you're in the guild.</p>`;
+    } else if (a === 'profile') {
+      text = `<p>Battle.net didn't share your WoW: Forever characters, so BiSbound couldn't check that you're in ${g}. Sign in again, and allow BiSbound to see your WoW profile when Battle.net asks.</p>`;
+    } else if (a === 'blizzard') {
+      text = `<p>Battle.net didn't answer when BiSbound checked your guild. Try again in a moment.</p>`;
+    } else if (a === 'blocked') {
+      text = `<p>An officer of ${g} has taken away your access to BiSbound.</p>`;
+    } else {
+      text = `<p>None of the WoW: Forever characters on <b>${esc(cloud.user ? cloud.user.name : 'this account')}</b> is in ${g}${SITE.region ? ` (${esc(SITE.region.toUpperCase())})` : ''}.</p>
+        <p>Just joined the guild? Battle.net only sees it after you log out of the game: log out, wait a few minutes, then sign in here again.</p>`;
+    }
+    const guest = a !== 'none' ? ''
+      : G.me && G.me.status === 'pending' ? `<p class="invite-note">You asked to join as a guest. An officer lets you in. <button class="linkbtn" data-act="gleave">Cancel request</button></p>`
+      : UI.join && UI.join.gid === G.gid ? `<form class="addform guestform" data-form="gjoin">
+          <p class="full">An officer sent you an invite link, so you can ask to join as a guest.</p>
+          <label class="full">Your name<input type="text" name="name" required maxlength="${NAME_MAX}"></label>
+          <div class="full"><button class="btn" type="submit">Ask to join</button></div>
+        </form>` : '';
+    return `<section class="frame landing locked">
+      <img class="llogo" src="icon-192.png?v=13" alt="" width="96" height="96">
+      <h1>BiSbound</h1>
+      <p class="ltag">For members of ${esc(SITE.name)}</p>
+      ${text}
+      <div class="lsignin">${a === 'blocked' ? '' : BNET_SIGNIN(true)}
+        ${cloud.status === 'error' ? `<p class="syncstate error">${esc(cloud.msg)}</p>` : ''}</div>
+      ${guest}
+      ${UI.delAsk || UI.deleting ? dataBox() : `<p class="fineprint">Wrong Battle.net account? <button class="linkbtn" data-act="signout">Sign out</button> and sign in with the one you play on. · <button class="linkbtn" data-act="deldata">Delete my data</button></p>`}
     </section>`;
   }
 
@@ -1558,7 +1613,7 @@
   /* ================= guild ================= */
   const G = { gid: null, guild: null, me: null, members: [], cards: [], events: [], signups: [], invite: null, approved: false, officer: false, removed: false, loading: false, publishSoon: false, wait: new Set() };
   // Still finding out who you are or what your guild has: show "Loading…" rather than a signed-out or empty screen for a moment.
-  const guildPending = () => cloudReady && (cloud.loading || G.loading || (!!G.gid && !G.me && !G.removed) || G.wait.size > 0);
+  const guildPending = () => cloudReady && (cloud.loading || G.loading || (!!cloud.user && cloud.siteGid === undefined) || (!!G.gid && !G.me && !G.removed) || G.wait.size > 0);
   const LOADING_GUILD = '<section class="frame"><div class="frame-title">Guild</div><p>Loading your guild…</p></section>';
 
   // Where an item comes from, as that character's own spec guide says it (guides differ, e.g. PvP vs reputation).
@@ -1637,15 +1692,14 @@
   function renderRoster() {
     const byUid = new Map();
     for (const card of G.cards) { if (!byUid.has(card.uid)) byUid.set(card.uid, []); byUid.get(card.uid).push(card); }
-    const order = { owner: 0, officer: 1, member: 2 };
-    const members = G.members.filter(m => m.status !== 'pending').sort((a, b) => order[a.status] - order[b.status] || a.name.localeCompare(b.name));
+    const members = G.members.filter(m => approvedStatus(m.status)).sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || a.name.localeCompare(b.name));
     const me = cloud.user && cloud.user.uid;
     return `<section class="frame">
       <div class="frame-title">Roster<small>${plural(members.length, 'member')} · ${plural(G.cards.length, 'character')}</small></div>
       <div class="roster">${members.map(m => {
         const cards = (byUid.get(m.uid) || []).sort((a, b) => a.name.localeCompare(b.name));
         return `<div class="member">
-          <div class="mhead"><b>${esc(m.name)}</b> <span class="chip ${m.status === 'member' ? '' : 'rare'}">${esc(STATUS_LABEL[m.status] || m.status)}</span>${m.uid === me ? ' <span class="chip">You</span>' : ''}</div>
+          <div class="mhead"><b>${esc(m.name)}</b> ${statusChip(m.status)}${m.uid === me ? ' <span class="chip">You</span>' : ''}</div>
           ${cards.length ? cards.map(card => `<div class="mchar"><img src="${ICON(specIcon(card.cls, card.spec), 'small')}" alt="">
             <span class="mname" style="color:${classColor(card.cls)}">${esc(card.name)}</span> <span class="muted">${esc(specLabel(card.cls, card.spec))} ${esc((CLASSES[card.cls] || {}).name || '')} · ${esc((RACES[card.race] || {}).name || '')}</span>
             <span class="xp mini" title="${esc(cardListName(card))} BiS"><span class="fill" style="width:${Number(card.pct) || 0}%"></span><span class="txt">${Number(card.pct) || 0}%</span></span></div>
@@ -1654,7 +1708,7 @@
               <span class="xp mini" title="Off-spec BiS"><span class="fill" style="width:${Number(card.pct2) || 0}%"></span><span class="txt">${Number(card.pct2) || 0}%</span></span></div>` : ''}`).join('') : '<div class="mchar muted">No characters shared yet</div>'}
         </div>`;
       }).join('')}</div>
-      ${G.me.status === 'owner' ? '' : '<div class="row gleave"><button class="btn dark sm" data-act="gleave">Leave guild</button></div>'}
+      ${G.me.via === 'invite' ? '<div class="row gleave"><button class="btn dark sm" data-act="gleave">Leave guild</button></div>' : ''}
     </section>`;
   }
 
@@ -1664,14 +1718,14 @@
     if (!cloud.user) {
       return `<section class="frame"><div class="frame-title">Guild<small>Share your wishlist, see who needs what</small></div>
         ${UI.join ? '<p class="invite-note">You opened a guild invite link.</p>' : ''}
-        <p>Sign in with Battle.net to create a guild or join one. Your guild only sees your characters, their spec, progress and wishlist, not your BattleTag.</p>
+        <p>Sign in with Battle.net to see your guild. Your guild only sees your characters, their spec, progress and wishlist, not your BattleTag.</p>
         <div class="row">${BNET_SIGNIN()}</div>
         <p class="fineprint">${BNET_NOTE}</p></section>`;
     }
     if (G.loading) return LOADING_GUILD;
     if (G.removed) {
       return `<section class="frame"><div class="frame-title">Guild</div>
-        <p>${G.guild ? `You are no longer in <b>${esc(G.guild.name)}</b>: the request was declined or you were removed.` : 'This guild no longer exists: the guild leader disbanded it.'}</p>
+        <p>${G.guild ? `You are no longer in <b>${esc(G.guild.name)}</b>: the request was declined or you were removed.` : 'This guild no longer exists.'}</p>
         <div class="row"><button class="btn" data-act="gclear">OK</button></div></section>`;
     }
     if (UI.join && UI.join.gid !== G.gid) {
@@ -1687,25 +1741,21 @@
           <div class="full"><button class="btn" type="submit">Ask to join</button><button class="btn dark" type="button" data-act="gjoincancel">Not now</button></div>
         </form></section>`;
     }
-    if (!G.gid && !canFound()) {
-      return `<section class="frame"><div class="frame-title">Guild<small>Share your wishlist, see who needs what</small></div>
-        <p>Got an invite link from your guild? Just open it to ask to join.</p>
-        <p class="fineprint">Starting new guilds is switched off on this site for now. <span class="muted">Your account: ${esc(uid() || '')}</span></p></section>`;
-    }
+    if (!G.gid && cloud.settingUp) return LOADING_GUILD;
     if (!G.gid) {
       return `<section class="frame"><div class="frame-title">Guild<small>Share your wishlist, see who needs what</small></div>
-        <p>Got an invite link from your guild? Just open it. Or start a guild here and send your members the invite link.</p>
-        <form class="addform" data-form="gcreate">
-          <label class="full">Guild name<input type="text" name="name" required maxlength="40" placeholder="e.g. Forever Shadows"></label>
-          <label class="full">Your name in the guild<input type="text" name="me" required maxlength="${NAME_MAX}" value="${esc(C ? C.name : '')}"></label>
-          <div class="full"><button class="btn" type="submit">Create guild</button></div>
-        </form></section>`;
+        <p>${SITE ? `The guild page for <b>${esc(SITE.name)}</b> isn't set up yet. It sets itself up the next time the webmaster opens BiSbound.`
+          : 'Got an invite link from your guild? Just open it to ask to join.'}</p></section>`;
     }
     if (!G.me || G.wait.size) return LOADING_GUILD; // show the guild once its name, members and calendar are in
     if (G.me.status === 'pending') {
       return `<section class="frame"><div class="frame-title">${esc(G.guild ? G.guild.name : 'Guild')}</div>
         <p>Your request to join is waiting for the guild leader or an officer. You'll see the guild here as soon as they approve it.</p>
         <div class="row"><button class="btn dark" data-act="gleave">Cancel request</button></div></section>`;
+    }
+    if (G.me.status === 'blocked') {
+      return `<section class="frame"><div class="frame-title">${esc(G.guild ? G.guild.name : 'Guild')}</div>
+        <p>An officer has taken away your access to the guild pages. Your own characters and loot plan still work.</p></section>`;
     }
     if (UI.gtab === 'manage' && !G.officer) { UI.gtab = GTABS[0]; history.replaceState(null, '', tabHash()); } // e.g. no longer an officer
     const pending = G.officer ? G.members.filter(m => m.status === 'pending') : [];
@@ -1725,7 +1775,7 @@
   const mySignup = eid => G.signups.find(x => x.eid === eid && x.uid === uid()) || null;
   // Sign-ups of people still in the guild.
   function signupsOf(eid) {
-    const ok = new Set(G.members.filter(m => m.status !== 'pending').map(m => m.uid));
+    const ok = new Set(G.members.filter(m => approvedStatus(m.status)).map(m => m.uid));
     return G.signups.filter(x => x.eid === eid && ok.has(x.uid));
   }
   // Events in the next two weeks that ask for sign-ups and that you haven't answered.
@@ -1852,7 +1902,7 @@
         ${x.note ? `<small class="sunote">${esc(x.note)}</small>` : ''}
       </div>`;
     const group = (title, list) => (list.length ? `<h3 class="sub-h">${title} <small>${list.length}</small></h3><div class="sulist">${list.map(row).join('')}</div>` : '');
-    const noAnswer = G.members.filter(m => m.status !== 'pending' && !all.some(x => x.uid === m.uid)).map(m => m.name).sort((a, b) => a.localeCompare(b));
+    const noAnswer = G.members.filter(m => approvedStatus(m.status) && !all.some(x => x.uid === m.uid)).map(m => m.name).sort((a, b) => a.localeCompare(b));
     // which of your characters (and off specs) can sign up
     const opts = Object.values(L.chars).flatMap(c => [[c, false]].concat(c.spec2 ? [[c, true]] : []));
     const cur = mine ? `${mine.charId}|${mine.spec === (L.chars[mine.charId] || {}).spec2 ? 1 : 0}` : `${rawC().id}|${offOn(rawC()) ? 1 : 0}`;
@@ -1932,33 +1982,33 @@
     </section>`;
   }
 
-  // Officers only: join requests, the invite link, member roles, and disbanding the guild (leader).
+  // Officers only: guest requests, the invite link, blocking.
   function renderManage(pending) {
-    const me = cloud.user && cloud.user.uid;
-    const owner = G.me.status === 'owner';
+    const me = uid();
+    const leader = leaderStatus(G.me.status);
     const link = G.invite ? `${location.origin}${location.pathname}#join=${G.gid}.${G.invite}` : '';
-    const order = { owner: 0, officer: 1, member: 2 };
-    const members = G.members.filter(m => m.status !== 'pending' && m.uid !== me).sort((a, b) => order[a.status] - order[b.status] || a.name.localeCompare(b.name));
+    const members = G.members.filter(m => m.status !== 'pending' && m.uid !== me && STATUS_ORDER[m.status] !== undefined)
+      .sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || a.name.localeCompare(b.name));
+    const guildName = SITE ? SITE.name : 'the guild';
     return `<section class="frame">
-      <div class="frame-title">Join requests<small>${pending.length ? `${plural(pending.length, 'person')} asked to join with your invite link` : 'People who open your invite link show up here'}</small></div>
+      <div class="frame-title">Guest requests<small>${pending.length ? `${plural(pending.length, 'person')} asked to join with your invite link` : 'People who open your invite link show up here'}</small></div>
       ${pending.length ? pending.map(m => `<div class="member pending"><b>${esc(m.name)}</b>
-        <span class="mact"><button class="btn sm" data-act="gapprove" data-uid="${esc(m.uid)}">Approve</button><button class="btn dark sm" data-act="gkick" data-uid="${esc(m.uid)}">Decline</button></span></div>`).join('') : '<p class="empty-note">Nobody is waiting right now.</p>'}
-      <h3 class="sub-h">Invite members</h3>
-      <p class="fineprint">Send this link to guild members. You approve each request.</p>
+        <span class="mact"><button class="btn sm" data-act="gapprove" data-uid="${esc(m.uid)}">Let in</button><button class="btn dark sm" data-act="gkick" data-uid="${esc(m.uid)}">Decline</button></span></div>`).join('') : '<p class="empty-note">Nobody is waiting right now.</p>'}
+      <h3 class="sub-h">Invite a guest</h3>
+      <p class="fineprint">Members of ${esc(guildName)} join by themselves when they sign in with Battle.net. This link is for guests: people outside the guild you want to let in. You approve each request.</p>
       <div class="row invite"><input readonly id="inviteLink" value="${esc(link)}" aria-label="Invite link"><button class="btn" data-act="gcopy">Copy link</button><button class="btn dark sm" data-act="grotate" title="The old link stops working">New link</button></div>
     </section>
     <section class="frame">
-      <div class="frame-title">Members<small>${owner ? 'Make officers, or remove members' : 'Officers can remove members; the guild leader picks officers'}</small></div>
+      <div class="frame-title">Members<small>Leader and officers come from the in-game ranks, at each sign-in</small></div>
       ${members.length ? `<div class="roster">${members.map(m => {
-        const can = owner || m.status === 'member';
-        return `<div class="member mrow"><b>${esc(m.name)}</b> <span class="chip ${m.status === 'member' ? '' : 'rare'}">${esc(STATUS_LABEL[m.status] || m.status)}</span>
-          ${can ? `<span class="mact">
-            ${owner ? `<button class="btn dark sm" data-act="gpromote" data-uid="${esc(m.uid)}">${m.status === 'officer' ? 'Make member' : 'Make officer'}</button>` : ''}
-            <button class="btn dark sm" data-act="gkick" data-uid="${esc(m.uid)}">Remove</button></span>` : ''}</div>`;
-      }).join('')}</div>` : '<p class="empty-note">No other members yet. Send them the invite link.</p>'}
-      ${owner ? `<h3 class="sub-h">Disband guild</h3>
-        <p class="fineprint">Removes everyone and deletes the guild page. This cannot be undone.</p>
-        <div class="row"><button class="btn dark sm" data-act="gdisband">Disband guild</button></div>` : ''}
+        const guest = m.via === 'invite';
+        const act = m.status === 'blocked' ? `<button class="btn dark sm" data-act="gunblock" data-uid="${esc(m.uid)}">Let back in</button>`
+          : guest ? `<button class="btn dark sm" data-act="gkick" data-uid="${esc(m.uid)}">Remove</button>`
+          : m.status === 'member' || (leader && m.status === 'officer') ? `<button class="btn dark sm" data-act="gblock" data-uid="${esc(m.uid)}">Block</button>` : '';
+        return `<div class="member mrow"><b>${esc(m.name)}</b> ${statusChip(m.status)}${guest ? ' <span class="chip">Guest</span>' : ''}
+          ${act ? `<span class="mact">${act}</span>` : ''}</div>`;
+      }).join('')}</div>` : '<p class="empty-note">No other members yet. They show up when they sign in.</p>'}
+      <p class="fineprint">Blocking takes someone off the guild pages, even while they're in the guild in the game. Let them back in to undo it.</p>
     </section>`;
   }
 
@@ -2100,6 +2150,11 @@
       document.title = 'BiSbound';
       app.innerHTML = renderLanding() + foot;
       return;
+    }
+    if (cloudReady && cloud.user && SITE) {
+      const a = accessState();
+      if (a === 'checking') { app.innerHTML = '<p class="loading">Checking your guild…</p>'; return; }
+      if (a !== 'ok') { document.title = 'BiSbound'; app.innerHTML = renderLocked(a) + foot; return; }
     }
     if (!C) {
       document.title = 'BiSbound';
@@ -2351,9 +2406,13 @@
     gcopy() { copyField('inviteLink', 'Invite link copied'); },
     grotate() { if (confirm('Make a new invite link? The old link stops working.')) guildOp(rotateInvite); },
     gapprove(b) { guildOp(() => setMember(b.dataset.uid, { status: 'member' })); },
-    gpromote(b) {
+    gblock(b) {
       const m = G.members.find(x => x.uid === b.dataset.uid);
-      if (m) guildOp(() => setMember(m.uid, { status: m.status === 'officer' ? 'member' : 'officer' }));
+      if (m && confirm(`Block ${m.name}? They lose the guild pages, even while they're in the guild in the game, until an officer lets them back in.`)) guildOp(() => blockMember(m.uid));
+    },
+    gunblock(b) {
+      const m = G.members.find(x => x.uid === b.dataset.uid);
+      if (m && confirm(`Let ${m.name} back in?${m.via === 'invite' ? ' As a guest, they ask again with the invite link.' : ' They join again the next time they open BiSbound.'}`)) guildOp(() => fb.fsM.deleteDoc(ref('guilds', G.gid, 'members', m.uid)));
     },
     gkick(b) {
       const m = G.members.find(x => x.uid === b.dataset.uid);
@@ -2362,9 +2421,6 @@
     gleave() {
       const pending = G.me && G.me.status === 'pending';
       if (confirm(pending ? 'Cancel your join request?' : `Leave ${G.guild ? G.guild.name : 'the guild'}? Your characters disappear from the guild page.`)) guildOp(leaveGuild);
-    },
-    gdisband() {
-      if (confirm(`Disband ${G.guild ? G.guild.name : 'the guild'}? Everyone is removed and the guild page is gone. This cannot be undone.`)) guildOp(disbandGuild);
     },
     gclear() { guildOp(() => setProfile({ guild: null })); },
     raidopen() {
@@ -2703,10 +2759,6 @@
       } catch {
         alert("That code doesn't look right. Copy the whole backup code and try again.");
       }
-    } else if (kind === 'gcreate') {
-      const name = String(data.name || '').trim().slice(0, 40);
-      const me = String(data.me || '').trim().slice(0, NAME_MAX);
-      if (name && me) guildOp(() => createGuild(name, me));
     } else if (kind === 'gjoin') {
       const me = String(data.name || '').trim().slice(0, NAME_MAX);
       if (me && UI.join) guildOp(() => joinGuild(UI.join.gid, UI.join.code, me));
@@ -2720,7 +2772,10 @@
   // charsFresh: your character list came from the cloud itself, not from this browser's copy. Only then is it safe
   // to share all your characters with the guild: one deleted on another computer (or in the database) may still be here.
   const cloud = { status: 'off', msg: cloudReady ? 'Connecting…' : 'Cloud sync is not set up yet.', at: null, user: null, loading: cloudReady, charsLoaded: false, charsFresh: false,
-    bnetDocs: {}, bnetFresh: false }; // bnetDocs: users/{uid}/bnet as the cloud has it ({ at, worn, avatar, level } per character)
+    bnetDocs: {}, bnetFresh: false, // bnetDocs: users/{uid}/bnet as the cloud has it ({ at, worn, avatar, level } per character)
+    claims: null, authAt: 0, siteGid: undefined, profileGuild: undefined, siteFresh: false, profileFresh: false, settingUp: false };
+    // claims: the sign-in's guild check; siteGid: site/config, profileGuild: your profile's guild (both undefined while loading;
+    // fresh: the answer came from the cloud, not this computer's copy)
   let fb = null;                 // { auth, db, authM, fsM }
   let subs = [];                 // account listeners
   let gsubs = [];                // guild listeners
@@ -2818,6 +2873,7 @@
     stopAll(subs);
     setGuild(null);
     cloud.user = user ? { uid: user.uid, name: user.displayName || 'you' } : null;
+    Object.assign(cloud, { claims: null, authAt: 0, siteGid: undefined, profileGuild: undefined, siteFresh: false, profileFresh: false });
     cloud.charsLoaded = false;
     cloud.charsFresh = false;
     cloud.bnetDocs = {};
@@ -2841,7 +2897,18 @@
     G.loading = true;
     setSync('syncing', 'Loading your characters…');
     subs.push(fb.fsM.onSnapshot(col('users', user.uid, 'characters'), onChars, e => { cloud.charsLoaded = true; setSync('error', fsErr(e)); render(); }));
-    subs.push(fb.fsM.onSnapshot(profileRef(), onProfile, e => { G.loading = false; setSync('error', fsErr(e)); }));
+    subs.push(fb.fsM.onSnapshot(profileRef(), onProfile, e => {
+      G.loading = false;
+      if (cloud.profileGuild === undefined) { cloud.profileGuild = null; pickGuild(); }
+      setSync('error', fsErr(e));
+    }));
+    subs.push(fb.fsM.onSnapshot(ref('site', 'config'), sn => {
+      const d = sn.exists() ? sn.data() : null;
+      cloud.siteGid = d && typeof d.gid === 'string' ? d.gid : null;
+      cloud.siteFresh = !(sn.metadata && sn.metadata.fromCache);
+      pickGuild(); render();
+    }, () => { cloud.siteGid = null; pickGuild(); render(); }));
+    loadClaims(user);
     subs.push(fb.fsM.onSnapshot(col('users', user.uid, 'bnet'), onBnet, e => { cloud.bnetFresh = true; setSync('error', fsErr(e)); houseWhenReady(); }));
     render();
   }
@@ -2953,7 +3020,9 @@
       profileDirty = true;
       queuePush();
     }
-    setGuild(d.guild || null);
+    cloud.profileGuild = d.guild || null;
+    cloud.profileFresh = !(snap.metadata && snap.metadata.fromCache);
+    pickGuild();
     G.loading = false;
     if (UI.join && !UI.join.name) loadInviteName();
     render();
@@ -2961,7 +3030,7 @@
 
   function queuePush(id) {
     if (id) dirty.add(id);
-    if (!cloud.user || !fb) return;
+    if (!cloud.user || !fb || !hasAccess()) return; // kept until you're let in
     clearTimeout(pushTimer);
     setSync('pending', 'Saving…');
     pushTimer = setTimeout(flush, 800);
@@ -2986,7 +3055,7 @@
     } catch (e) { ids.forEach(id => bnetDirty.add(id)); throw e; }
   }
   async function flush() {
-    if (!cloud.user || !fb) return;
+    if (!cloud.user || !fb || !hasAccess()) return;
     clearTimeout(pushTimer); pushTimer = null;
     if (pushing) { again = true; return; }
     pushing = true;
@@ -3046,6 +3115,7 @@
     try {
       const { user } = await fb.authM.signInWithCustomToken(fb.auth, token);
       bnetSigning = false;
+      loadClaims(user); // signing in again as the same account: its new guild check
       if (BNET_BACK.chars !== undefined) { L.bnetChars = { owner: user.uid, at: Date.now(), list: BNET_BACK.chars }; persist(); render(); }
       const tag = (await user.getIdTokenResult()).claims.battletag;
       if (typeof tag === 'string' && tag && user.displayName !== tag) {
@@ -3121,10 +3191,80 @@
   }
 
   /* ---------- guild sync ---------- */
+  // Can this sign-in use the site? ok, checking (still finding out), recheck (sign in again), none (not in the guild),
+  // profile or blizzard (the guild check couldn't run), blocked (a guest an officer took out). firestore.rules decides
+  // the same way; this only shows it.
+  function accessState() {
+    if (!SITE || !cloud.user || cloud.user.uid === WEBMASTER_UID) return 'ok';
+    const c = cloud.claims;
+    if (!c) return 'checking';
+    if (c.guild === SITE.name && Date.now() - cloud.authAt < RECHECK_MS) return 'ok';
+    if (G.me && G.me.via === 'invite' && G.me.status === 'member') return 'ok'; // a guest
+    if (cloud.siteGid === undefined || cloud.profileGuild === undefined || (G.gid && !G.meKnown)) return 'checking';
+    if (G.me && G.me.via === 'invite' && G.me.status === 'blocked') return 'blocked';
+    if (c.guild === SITE.name || !c.gc) return 'recheck';
+    if (c.gerr) return c.gerr === 'profile' ? 'profile' : 'blizzard';
+    return 'none';
+  }
+  function hasAccess() { return accessState() === 'ok'; } // hoisted: early callers are safe
+  // What the Worker put in the sign-in: the guild check (gc, guild, bis, gchar, gerr) and when it was.
+  async function loadClaims(user) {
+    try {
+      const t = await user.getIdTokenResult();
+      if (!cloud.user || cloud.user.uid !== user.uid) return;
+      cloud.claims = t.claims || {};
+      cloud.authAt = Date.parse(t.authTime) || 0;
+    } catch {
+      if (cloud.user && cloud.user.uid === user.uid) cloud.claims = {};
+    }
+    autoJoin();
+    if (hasAccess() && (dirty.size || bnetDirty.size || profileDirty)) queuePush();
+    houseWhenReady();
+    render();
+  }
+  // Which guild the site shows: the site's guild (site/config), else the one in your profile (from before).
+  function pickGuild() {
+    if (cloud.siteGid === undefined || cloud.profileGuild === undefined) return; // still loading
+    setGuild(cloud.siteGid || cloud.profileGuild || null);
+    autoJoin(); // the site's guild may only now be known (the webmaster's first visit)
+    if (!cloud.user || cloud.user.uid !== WEBMASTER_UID || cloud.siteGid !== null) return;
+    // The webmaster sets the site up, once: points it at the guild from before, or starts the guild page when there is
+    // none (only on the cloud's own answer, so a stale copy on this computer can't start a second one).
+    // Denied: the new rules aren't in yet; it's tried again on the next visit.
+    const quiet = e => { if (!e || e.code !== 'permission-denied') setSync('error', fsErr(e)); };
+    if (cloud.profileGuild) fb.fsM.setDoc(ref('site', 'config'), { gid: cloud.profileGuild }).catch(quiet);
+    else if (SITE && cloud.siteFresh && cloud.profileFresh && !cloud.settingUp) {
+      cloud.settingUp = true;
+      render();
+      const me = String((cloud.claims && cloud.claims.gchar) || (C && C.name) || 'Webmaster').slice(0, NAME_MAX);
+      createGuild(SITE.name, me).catch(quiet).finally(() => { cloud.settingUp = false; render(); });
+    }
+  }
+  // The status the sign-in gives in the site's guild: from the in-game rank (owner, officer, member); the webmaster leads.
+  function rankStatus() {
+    if (!SITE || !cloud.user) return null;
+    if (cloud.user.uid === WEBMASTER_UID) return 'webmaster';
+    const c = cloud.claims;
+    if (!c || c.guild !== SITE.name || !(Date.now() - cloud.authAt < RECHECK_MS)) return null;
+    return ['owner', 'officer', 'member'].includes(c.bis) ? c.bis : 'member';
+  }
+  // In the guild in the game: join the site's guild by yourself, and keep your status in step with your rank.
+  function autoJoin() {
+    if (!fb || !cloud.user || !G.gid || G.gid !== cloud.siteGid || !G.meKnown || G.joining || UI.deleting) return;
+    const want = rankStatus();
+    const me = G.me;
+    if (!want || (me && (me.status === 'blocked' || (me.status === want && (me.via || 'game') === 'game')))) return;
+    G.joining = true;
+    const name = String((me && me.name) || (cloud.claims && cloud.claims.gchar) || cloud.user.name || 'Member').slice(0, NAME_MAX);
+    const data = me ? { status: want, via: 'game' } : { name, status: want, via: 'game', joinedAt: fb.fsM.serverTimestamp() };
+    fb.fsM.setDoc(ref('guilds', G.gid, 'members', uid()), data, { merge: true })
+      .catch(e => setSync('error', fsErr(e)))
+      .finally(() => { G.joining = false; });
+  }
   function setGuild(gid) {
     if (gid === G.gid && (gid || !G.removed)) return;
     stopAll(gsubs); stopAll(gApprovedSubs);
-    Object.assign(G, { gid, guild: null, me: null, members: [], cards: [], events: [], signups: [], invite: null, approved: false, officer: false, removed: false, publishSoon: false, wait: new Set() });
+    Object.assign(G, { gid, guild: null, me: null, meKnown: false, members: [], cards: [], events: [], signups: [], invite: null, approved: false, officer: false, removed: false, publishSoon: false, wait: new Set() });
     if (!gid || !fb || !cloud.user) return;
     G.wait.add('guild');
     gsubs.push(fb.fsM.onSnapshot(ref('guilds', gid), s => { G.wait.delete('guild'); G.guild = s.exists() ? s.data() : null; render(); }, () => { G.wait.delete('guild'); render(); }));
@@ -3133,17 +3273,25 @@
   function onMyMember(snap) {
     const wasApproved = G.approved;
     const wasOfficer = G.officer;
+    const wasStatus = G.me ? G.me.status : null;
+    G.meKnown = true;
     if (!snap.exists()) {
       stopAll(gApprovedSubs);
-      Object.assign(G, { me: null, members: [], cards: [], events: [], signups: [], invite: null, approved: false, officer: false, removed: true, publishSoon: false, wait: new Set() });
+      // in the guild in the game: about to join by yourself, so not "removed"
+      const joining = !!rankStatus() && G.gid === cloud.siteGid;
+      Object.assign(G, { me: null, members: [], cards: [], events: [], signups: [], invite: null, approved: false, officer: false, removed: !joining, publishSoon: false, wait: new Set() });
+      autoJoin();
       render();
       return;
     }
     G.me = snap.data();
+    autoJoin();
     G.removed = false;
-    G.approved = ['member', 'officer', 'owner'].includes(G.me.status);
-    G.officer = ['officer', 'owner'].includes(G.me.status);
-    if (G.approved !== wasApproved || G.officer !== wasOfficer) {
+    G.approved = approvedStatus(G.me.status);
+    G.officer = ['officer', 'owner', 'webmaster'].includes(G.me.status);
+    // an officer's status changing (leader to officer, or to webmaster) restarts them too: the invite code's listener
+    // was refused while the old status no longer matched the sign-in's rank
+    if (G.approved !== wasApproved || G.officer !== wasOfficer || (G.officer && G.me.status !== wasStatus)) {
       stopAll(gApprovedSubs);
       G.members = []; G.cards = []; G.events = []; G.signups = []; G.invite = null;
       const LISTS = ['members', 'chars', 'events', 'signups'];
@@ -3225,19 +3373,17 @@
   }
   const randomCode = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 56]).join('');
 
-  // Only the accounts in GUILD_FOUNDERS (firebase-config.js) may start a guild; empty list = anyone.
-  const FOUNDERS = typeof GUILD_FOUNDERS !== 'undefined' && Array.isArray(GUILD_FOUNDERS) ? GUILD_FOUNDERS : [];
-  function canFound() { return !FOUNDERS.length || (!!cloud.user && FOUNDERS.includes(cloud.user.uid)); }
+  // The guild page starts by itself: on the webmaster's first visit when there is none (pickGuild). No one can delete it here.
   async function createGuild(name, me) {
     if (G.gid) throw new Error('You are already in a guild.');
-    if (!canFound()) throw new Error('Starting new guilds is switched off on this site for now.');
     const gref = fb.fsM.doc(col('guilds'));
     const gid = gref.id;
     await fb.fsM.setDoc(gref, { name, owner: uid(), createdAt: fb.fsM.serverTimestamp() });
-    await fb.fsM.setDoc(ref('guilds', gid, 'secret', 'invite'), { code: randomCode() });
-    await fb.fsM.setDoc(ref('guilds', gid, 'members', uid()), { name: me, status: 'owner', joinedAt: fb.fsM.serverTimestamp() });
+    await fb.fsM.setDoc(ref('guilds', gid, 'members', uid()), { name: me, status: 'webmaster', via: 'game', joinedAt: fb.fsM.serverTimestamp() });
+    await fb.fsM.setDoc(ref('guilds', gid, 'secret', 'invite'), { code: randomCode() }); // officers only: after the member document
+    await fb.fsM.setDoc(ref('site', 'config'), { gid });
     await setProfile({ guild: gid });
-    toast(`<b>${esc(name)}</b> is founded. Copy the invite link and send it to your guild.`);
+    toast(`The guild page for <b>${esc(name)}</b> is set up. Members join by themselves when they sign in.`);
   }
   async function loadInviteName() {
     if (!UI.join || !fb || !cloud.user) return;
@@ -3247,17 +3393,25 @@
     } catch { UI.join.name = 'a guild'; }
     render();
   }
+  // A guest asking to join with the invite link (an officer lets them in)
   async function joinGuild(gid, code, me) {
     try {
-      await fb.fsM.setDoc(ref('guilds', gid, 'members', uid()), { name: me, status: 'pending', code, joinedAt: fb.fsM.serverTimestamp() });
+      // an entry from before the guild check (not in the guild in the game): make way for the guest request
+      if (G.gid === gid && G.me && G.me.status !== 'blocked' && G.me.via !== 'invite') await fb.fsM.deleteDoc(ref('guilds', gid, 'members', uid()));
+      await fb.fsM.setDoc(ref('guilds', gid, 'members', uid()), { name: me, status: 'pending', code, via: 'invite', joinedAt: fb.fsM.serverTimestamp() });
     } catch (e) {
       if (e && e.code === 'permission-denied') throw new Error('This invite link no longer works. Ask your guild for a new one.');
       throw e;
     }
-    await setProfile({ guild: gid });
+    if (hasAccess()) await setProfile({ guild: gid }).catch(() => {});
     UI.join = null;
     history.replaceState(null, '', tabHash());
-    toast('Request sent. You can use BiSbound as usual while you wait.');
+    toast('Request sent. An officer lets you in.');
+  }
+  async function blockMember(m) {
+    for (const su of G.signups.filter(x => x.uid === m)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'signups', `${su.eid}_${m}`)).catch(() => {});
+    for (const card of G.cards.filter(x => x.uid === m)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'chars', `${m}_${card.charId}`));
+    await setMember(m, { status: 'blocked' });
   }
   const setMember = (m, data) => fb.fsM.setDoc(ref('guilds', G.gid, 'members', m), data, { merge: true });
   async function removeMember(m) {
@@ -3271,19 +3425,8 @@
       await fb.fsM.deleteDoc(ref('guilds', gid, 'chars', `${uid()}_${c}`)).catch(() => {});
     }
     for (const su of G.signups.filter(x => x.uid === uid())) await fb.fsM.deleteDoc(ref('guilds', gid, 'signups', `${su.eid}_${su.uid}`)).catch(() => {});
-    await fb.fsM.deleteDoc(ref('guilds', gid, 'members', uid()));
-    await setProfile({ guild: null });
-  }
-  async function disbandGuild() {
-    const gid = G.gid;
-    for (const su of G.signups) await fb.fsM.deleteDoc(ref('guilds', gid, 'signups', `${su.eid}_${su.uid}`)).catch(() => {});
-    for (const e of G.events) await fb.fsM.deleteDoc(ref('guilds', gid, 'events', e.id)).catch(() => {});
-    for (const card of G.cards) await fb.fsM.deleteDoc(ref('guilds', gid, 'chars', `${card.uid}_${card.charId}`)).catch(() => {});
-    for (const m of G.members.filter(x => x.uid !== uid())) await fb.fsM.deleteDoc(ref('guilds', gid, 'members', m.uid)).catch(() => {});
-    await fb.fsM.deleteDoc(ref('guilds', gid, 'secret', 'invite')).catch(() => {});
-    await fb.fsM.deleteDoc(ref('guilds', gid, 'members', uid()));
-    await fb.fsM.deleteDoc(ref('guilds', gid));
-    await setProfile({ guild: null });
+    if (G.me) await fb.fsM.deleteDoc(ref('guilds', gid, 'members', uid()));
+    if (hasAccess()) await setProfile({ guild: null }).catch(() => {});
   }
   const rotateInvite = () => fb.fsM.setDoc(ref('guilds', G.gid, 'secret', 'invite'), { code: randomCode() });
 

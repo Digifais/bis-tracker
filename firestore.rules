@@ -7,12 +7,43 @@ service cloud.firestore {
     // Names: character names have a first and a last name, so 40 (the app's NAME_MAX).
     function validName(n, max) { return n is string && n.size() > 0 && n.size() <= max; }
 
-    // Your own characters and settings: only you.
+    // BiSbound is for one guild: High Grade Slackers (EU). The Worker checks a player's guild at Battle.net sign-in and puts
+    // it in the sign-in: the claims guild (the guild's name) and bis (owner, officer or member, from the in-game rank). A
+    // sign-in counts for 14 days; then the site asks to sign in again, which checks again. Keep the name the same as GUILD in
+    // tools/bnet-worker.js and SITE_GUILD in firebase-config.js.
+    // The webmaster (WEBMASTER in firebase-config.js) is always in, as a guild leader.
+    function isWebmaster() { return signedIn() && request.auth.uid == 'bnet-131962126'; }
+    function inGuild() {
+      return signedIn() && request.auth.token.get('guild', '') == 'High Grade Slackers'
+        && request.auth.token.auth_time > request.time.toMillis() / 1000 - 14 * 24 * 60 * 60;
+    }
+    // Is this the status in the site's guild that the sign-in gives? owner (rank 0), officer or member; the webmaster is
+    // webmaster (the guild leader's powers here, without showing as guild leader).
+    function rankGives(status) {
+      return (isWebmaster() && status == 'webmaster')
+        || (!isWebmaster() && inGuild() && request.auth.token.get('bis', 'member') == status);
+    }
+    // The site's guild: its id here, set by the webmaster.
+    function siteGuild() { return get(/databases/$(database)/documents/site/config).data.gid; }
+    // A guest: someone outside the guild whom an officer let in through the invite link.
+    function isGuest() {
+      let m = get(/databases/$(database)/documents/guilds/$(siteGuild())/members/$(request.auth.uid)).data;
+      return signedIn() && m.get('via', 'game') == 'invite' && m.status == 'member';
+    }
+    function hasAccess() { return isWebmaster() || inGuild() || isGuest(); }
+
+    match /site/config {
+      allow read: if signedIn();
+      allow write: if isWebmaster() && request.resource.data.keys().hasOnly(['gid']) && request.resource.data.gid is string;
+    }
+
+    // Your own characters and settings: only you. You can always see and delete them; saving needs access to the site.
     match /users/{uid} {
-      allow read, write: if isOwner(uid);
+      allow read, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid) && hasAccess();
       match /characters/{charId} {
         allow read, delete: if isOwner(uid);
-        allow create, update: if isOwner(uid)
+        allow create, update: if isOwner(uid) && hasAccess()
           && request.resource.data.data is string
           && request.resource.data.data.size() < 500000
           && request.resource.data.updatedAt is number;
@@ -21,7 +52,7 @@ service cloud.firestore {
       // most: expireAt is at most 30 days ahead, and the Worker's daily clean-up deletes it then (see below).
       match /bnet/{charId} {
         allow read, delete: if isOwner(uid);
-        allow create, update: if isOwner(uid)
+        allow create, update: if isOwner(uid) && hasAccess()
           && request.resource.data.keys().hasOnly(['data', 'expireAt'])
           && request.resource.data.data is string
           && request.resource.data.data.size() < 20000
@@ -38,49 +69,68 @@ service cloud.firestore {
       allow delete: if isCleanup() && resource.data.expireAt < request.time;
     }
 
-    // Guilds. Status of a member: pending (asked to join), member, officer, owner (guild leader).
+    // Guilds. A member's status: pending (asked to join with the invite link), member, officer, owner (guild leader),
+    // webmaster (the site's maintainer: the guild leader's powers, not shown as guild leader) or blocked (an officer took
+    // their access away). via: game (in the guild in the game: joins by itself, with the status its in-game rank gives)
+    // or invite (a guest, approved by an officer). A document without via counts as game.
     match /guilds/{gid} {
       function guildDoc() { return /databases/$(database)/documents/guilds/$(gid); }
       function memberDoc(uid) { return /databases/$(database)/documents/guilds/$(gid)/members/$(uid); }
       function inviteDoc() { return /databases/$(database)/documents/guilds/$(gid)/secret/invite; }
-      function isLeader() { return signedIn() && exists(guildDoc()) && get(guildDoc()).data.owner == request.auth.uid; }
-      function myStatus() { return get(memberDoc(request.auth.uid)).data.status; }
-      function isMember() { return signedIn() && exists(memberDoc(request.auth.uid)) && myStatus() in ['member', 'officer', 'owner']; }
-      function isOfficer() { return signedIn() && exists(memberDoc(request.auth.uid)) && myStatus() in ['officer', 'owner']; }
+      function myDoc() { return get(memberDoc(request.auth.uid)).data; }
+      // In this guild: an approved member document, and this sign-in's guild check (or the webmaster), or a guest.
+      function isMember() {
+        return signedIn() && exists(memberDoc(request.auth.uid)) && myDoc().status in ['member', 'officer', 'owner', 'webmaster']
+          && (isWebmaster() || inGuild() || myDoc().get('via', 'game') == 'invite');
+      }
+      // Officer and leader powers also need this sign-in's rank: someone demoted in the game loses them at once.
+      function isOfficer() { return isMember() && myDoc().status in ['officer', 'owner', 'webmaster'] && rankGives(myDoc().status); }
+      function isLeader() { return isMember() && myDoc().status in ['owner', 'webmaster'] && rankGives(myDoc().status); }
       function guildFields(d) { return validName(d.name, 40) && d.keys().hasOnly(['name', 'owner', 'createdAt']); }
-      // Who may start a guild: accounts are "bnet-" + the Battle.net account id. Keep it the same as GUILD_FOUNDERS in firebase-config.js.
-      function isFounder() { return signedIn() && request.auth.uid in ['bnet-131962126']; }
 
-      // Anyone signed in who has the link may see the guild name (for the invite page).
+      // Anyone signed in may see the guild's name (for the invite page).
       allow read: if signedIn();
-      allow create: if isFounder() && request.resource.data.owner == request.auth.uid && guildFields(request.resource.data);
+      // only the webmaster's first visit starts it (app.js pickGuild); no one deletes it
+      allow create: if isWebmaster() && request.resource.data.owner == request.auth.uid && guildFields(request.resource.data);
       allow update: if isLeader() && request.resource.data.owner == resource.data.owner && guildFields(request.resource.data);
-      allow delete: if isLeader();
 
-      // The invite code: only the leader and officers.
+      // The invite code: only officers.
       match /secret/{doc} {
-        allow read, write: if isLeader() || isOfficer();
+        allow read, write: if isOfficer();
       }
 
       match /members/{mid} {
-        function memberFields(d) { return validName(d.name, 40) && d.keys().hasOnly(['name', 'status', 'code', 'joinedAt']); }
+        function memberFields(d) {
+          return validName(d.name, 40) && d.keys().hasOnly(['name', 'status', 'code', 'joinedAt', 'via'])
+            && d.status in ['pending', 'member', 'officer', 'owner', 'webmaster', 'blocked'] && d.get('via', 'game') in ['game', 'invite'];
+        }
+        function viaOf(d) { return d.get('via', 'game'); }
         allow read: if isOwner(mid) || isMember();
-        // Join request with the right invite code, or the leader adding themself.
         allow create: if isOwner(mid) && memberFields(request.resource.data) && (
-          (request.resource.data.status == 'pending'
-            && exists(inviteDoc())
-            && request.resource.data.code == get(inviteDoc()).data.code)
-          || (request.resource.data.status == 'owner' && isLeader()));
+          // the webmaster, when the guild page sets itself up (first: site/config isn't there yet then)
+          (viaOf(request.resource.data) == 'game' && request.resource.data.status == 'webmaster' && isWebmaster()
+            && get(guildDoc()).data.owner == request.auth.uid)
+          // in the guild in the game (or the webmaster): in straight away, with the status the rank gives; the site's guild only
+          || (viaOf(request.resource.data) == 'game' && rankGives(request.resource.data.status) && gid == siteGuild())
+          // anyone else: ask with the invite link; an officer approves
+          || (viaOf(request.resource.data) == 'invite' && request.resource.data.status == 'pending'
+            && exists(inviteDoc()) && request.resource.data.code == get(inviteDoc()).data.code));
         allow update: if memberFields(request.resource.data) && (
-          // rename yourself, status stays the same
-          (isOwner(mid) && request.resource.data.status == resource.data.status)
-          // the leader approves, promotes and demotes
-          || (isLeader() && !isOwner(mid) && resource.data.status != 'owner' && request.resource.data.status in ['member', 'officer'])
-          // officers approve join requests
-          || (isOfficer() && resource.data.status == 'pending' && request.resource.data.status == 'member'));
-        allow delete: if isOwner(mid)
-          || (isLeader() && resource.data.status != 'owner')
-          || (isOfficer() && resource.data.status in ['pending', 'member']);
+          // your own: rename, nothing else changes
+          (isOwner(mid) && request.resource.data.status == resource.data.status && viaOf(request.resource.data) == viaOf(resource.data))
+          // your own: the status your in-game rank gives now (also a guest or a request that joined the guild in the game)
+          || (isOwner(mid) && resource.data.status != 'blocked' && viaOf(request.resource.data) == 'game'
+            && rankGives(request.resource.data.status) && gid == siteGuild())
+          // officers: approve a guest's request, or block someone below them; only the status changes
+          || (isOfficer() && !isOwner(mid) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) && (
+            (resource.data.status == 'pending' && request.resource.data.status == 'member')
+            || (resource.data.status in ['pending', 'member'] && request.resource.data.status == 'blocked')
+            || (isLeader() && resource.data.status == 'officer' && request.resource.data.status == 'blocked'))));
+        // Leave or cancel your request (not when blocked). Officers remove guests and requests, and lift a block: a player
+        // who is in the guild in the game then joins again by themself.
+        allow delete: if (isOwner(mid) && resource.data.status != 'blocked')
+          || (isOfficer() && !isOwner(mid) && resource.data.status in ['pending', 'member', 'blocked'])
+          || (isLeader() && !isOwner(mid) && resource.data.status == 'officer');
       }
 
       // What each character needs, shared with the guild. Document id: {uid}_{characterId}.

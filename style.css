@@ -265,6 +265,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--g
   white-space: nowrap;
 }
 .chip.rare { color: #ffb0ff; border-color: rgba(255, 140, 255, .3); }
+.chip.webmaster { color: #d9a4ff; border-color: rgba(176, 72, 248, .55); } /* epic purple, like the name */
 .chip.quest { color: var(--gold); border-color: rgba(255, 209, 0, .3); }
 .chip.ex { color: #ff8b7a; border-color: rgba(255, 100, 80, .3); }
 .chip.wing { color: #9fd3ff; border-color: rgba(120, 190, 255, .3); }
@@ -698,6 +699,10 @@ footer.foot dd { margin: 0; line-height: 1.4; color: #a39883; }
 .lsignin { display: flex; flex-direction: column; align-items: center; gap: 0.625rem; }
 .lsignin .syncstate, .lsignin .muted { margin: 0; }
 .lsignin .fineprint { max-width: 32.5rem; margin: 0.25rem 0 0; }
+.lguild { margin: 0; font: 700 1rem 'Alegreya SC', serif; color: var(--gold); }
+.landing.locked > p { max-width: 34rem; margin-left: auto; margin-right: auto; }
+.landing.locked .lsignin { margin: 1.125rem 0 0.75rem; }
+.landing .guestform { max-width: 26rem; margin: 0.75rem auto; text-align: left; }
 .landing .invite-note { font: 700 1rem 'Alegreya SC', serif; }
 .linkbtn { background: none; border: 0; padding: 0; color: var(--gold); text-decoration: underline; cursor: pointer; font: inherit; }
 @media (max-width: 720px) { .lpoints { grid-template-columns: 1fr; } }
