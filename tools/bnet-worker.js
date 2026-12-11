@@ -1051,12 +1051,12 @@ function postOf(ev, sus, eid, cfg, role, now = Date.now()) {
   const s = sec(ev.start), dur = Number(ev.dur) || 0;
   const time = `<t:${s}:t>${dur > 0 && dur < 1440 ? ` – <t:${s + dur * 60}:t>` : dur ? ` · ${durText(dur)}` : ''}`;
   const desc = [[`\u{1F5D3}\uFE0F <t:${s}:D>`, `\u23F0 ${time}`, `\u23F3 <t:${s}:R>`].join('\u2003')];
+  if (ev.notes) desc.unshift(clip(String(ev.notes), 1500), ''); // the notes first, under the event's name
   const lu = ev.signup ? lineupOf(ev, sus) : null;
   if (lu) {
     desc.push('', `**${lu.raid.length}**${ev.size ? `/${ev.size}` : ''} in the line-up · `
       + (open ? `sign-ups close <t:${sec(closesAt(ev))}:R>` : 'sign-ups are closed'));
   }
-  if (ev.notes) desc.push('', clip(String(ev.notes), 1500));
   if (lu) desc.push('\u200b'); // an empty line above the roster (Discord drops empty lines at the end: an invisible character keeps it)
   const title = clip(String(ev.title), 250), footer = open ? 'Sign up with the buttons, or on BiSbound' : 'BiSbound';
   let fields = [];
