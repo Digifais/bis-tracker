@@ -1100,7 +1100,7 @@
       <button class="bnetbtn${busy ? ' busy' : ''}" data-act="bnetsync" ${busy ? 'disabled' : ''}>${busy ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9"/><path d="M18.6 3.2v4h-4M5.4 20.8v-4h4"/></svg>' : BNET_LOGO}${busy ? 'Syncing…' : 'Sync gear from Battle.net'}</button>
       <span class="muted">${esc(bnetName(c))} · <a href="#settings" data-act="tab" data-tab="settings" class="rules-link" title="Change the region under Settings &amp; Sync">${esc(BNET_REGIONS[c.region])}</a>${w && w.at ? ` · synced ${ago(w.at)}` : ''}</span>
       ${UI.bnetErr ? `<p class="bneterr" role="alert">${UI.bnetErr}</p>`
-        : w ? '' : '<p class="fineprint">Ticks the gear you wear in the game. Your profile has to be shared: in your Battle.net account settings, under <b>Privacy</b>, turn on <b>Community Sites and Apps</b>.</p>'}
+        : w ? '' : '<p class="fineprint">Ticks the gear you wear in the game. Battle.net only sees gear you change after you log out of the game. Your profile has to be shared: in your Battle.net account settings, under <b>Privacy</b>, turn on <b>Community Sites and Apps</b>.</p>'}
     </div>`;
   }
   // Ask the worker what the character wears, and tick it. Sync only adds: it never unticks what you have.
@@ -1170,7 +1170,10 @@
     if (added.length) done.push(`ticked ${added.slice(0, 3).map(it => `<b class="q${quality(it)}">${esc(it.name)}</b>`).join(', ')}${added.length > 3 ? ` and ${added.length - 3} more` : ''}`);
     if (ench) done.push(`${plural(ench, 'enchant')} done`);
     toast(`Synced from Battle.net: ${done.length ? done.join(', ') + '.' : 'everything you wear was already ticked.'}`
-      + (other.length ? ` ${plural(other.length, 'item')} you wear ${other.length === 1 ? "isn't" : "aren't"} on your guide's list.` : ''), (added.length || ench) ? undo : null);
+      + (other.length ? ` ${plural(other.length, 'item')} you wear ${other.length === 1 ? "isn't" : "aren't"} on your guide's list.` : '')
+      // Battle.net updates a character's gear when it logs out, so gear just put on in the game isn't there yet
+      + (added.length ? '' : ' Just changed gear? Battle.net only sees it after you log out of the game: log out, then sync again in a few minutes.'),
+      (added.length || ench) ? undo : null, added.length ? 6000 : 10000);
   }
 
   /* ---------- Battle.net data: 30 days at most ----------
@@ -2106,14 +2109,14 @@
   /* ================= toast ================= */
   const toastEl = document.getElementById('toast');
   let toastTimer = null;
-  function toast(html, undo) {
+  function toast(html, undo, ms = 6000) {
     toastEl.innerHTML = `<span>${html}</span>${undo ? '<button class="btn sm" data-undo>Undo</button>' : ''}`;
     toastEl.hidden = false;
     toastEl.style.animation = 'none'; void toastEl.offsetWidth; toastEl.style.animation = '';
     const b = toastEl.querySelector('[data-undo]');
     if (b) b.onclick = () => { undo(); toastEl.hidden = true; };
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { toastEl.hidden = true; }, 6000);
+    toastTimer = setTimeout(() => { toastEl.hidden = true; }, ms);
   }
 
   /* ================= events ================= */
