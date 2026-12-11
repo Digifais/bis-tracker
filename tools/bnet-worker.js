@@ -1054,8 +1054,8 @@ function postOf(ev, sus, eid, cfg, role, now = Date.now()) {
   if (ev.notes) desc.unshift(clip(String(ev.notes), 1500), ''); // the notes first, under the event's name
   const lu = ev.signup ? lineupOf(ev, sus) : null;
   if (lu) {
-    desc.push('', `**${lu.raid.length}**${ev.size ? `/${ev.size}` : ''} in the line-up · `
-      + (open ? `sign-ups close <t:${sec(closesAt(ev))}:R>` : 'sign-ups are closed'));
+    desc.push('', [`\u{1F465} **${lu.raid.length}**${ev.size ? `/${ev.size}` : ''} in the line-up`,
+      open ? `\u{1F4DD} sign-ups close <t:${sec(closesAt(ev))}:R>` : '\u{1F512} sign-ups are closed'].join('\u2003'));
   }
   if (lu) desc.push('\u200b'); // an empty line above the roster (Discord drops empty lines at the end: an invisible character keeps it)
   const title = clip(String(ev.title), 250), footer = open ? 'Sign up with the buttons, or on BiSbound' : 'BiSbound';
