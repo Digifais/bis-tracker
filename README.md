@@ -1,4 +1,4 @@
-<h1 align="center"><a href="https://digifais.github.io/bisbound/"><img src="brand/banner.jpg" alt="BiSbound: pre-raid Best-in-Slot for WoW: Forever" width="100%"></a></h1>
+<h1 align="center"><a href="https://digifais.github.io/bisbound/"><img src="brand/banner.jpg" alt="BiSbound: Best-in-Slot for WoW: Forever" width="100%"></a></h1>
 
 <p align="center"><b><a href="https://digifais.github.io/bisbound/">digifais.github.io/bisbound</a></b></p>
 
