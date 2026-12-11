@@ -1057,7 +1057,7 @@ function postOf(ev, sus, eid, cfg, role, now = Date.now()) {
       + (open ? `sign-ups close <t:${sec(closesAt(ev))}:R>` : 'sign-ups are closed'));
   }
   if (ev.notes) desc.push('', clip(String(ev.notes), 1500));
-  if (lu) desc.push('', '\u200b'); // two empty lines above the roster (Discord drops empty lines at the end: an invisible character keeps them)
+  if (lu) desc.push('\u200b'); // an empty line above the roster (Discord drops empty lines at the end: an invisible character keeps it)
   const title = clip(String(ev.title), 250), footer = open ? 'Sign up with the buttons, or on BiSbound' : 'BiSbound';
   let fields = [];
   if (lu) {
