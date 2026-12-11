@@ -20,7 +20,7 @@ Quest and reputation items are filtered for your faction. Hidden items still sho
 ## Brand
 
 - **Name**: always written **BiSbound**: a capital B and S, a lowercase i, one word. Only addresses use lowercase `bisbound`, because the site's address only works in lowercase. On the site the name is written like an epic item link, **[BiSbound]**, in epic purple (`#b048f8`) set in [Marcellus](https://fonts.google.com/specimen/Marcellus).
-- **Icon**: the star crest, a gold four-point star with a cut purple gem, drawn as an epic item icon. `icon.svg` is the master drawing. `icon-32.png` and `icon-64.png` are the tab icons, `icon-192.png` is the logo, and `apple-touch-icon.png` is the home-screen icon (a full square, because phones round the corners themselves). `brand/banner.jpg` is the banner at the top of this page.
+- **Icon**: the star crest, a gold four-point star with a cut purple gem, drawn as an epic item icon. `icon.svg` is the master drawing. `icon-32.png` and `icon-64.png` are the tab icons, `icon-192.png` is the logo, and `apple-touch-icon.png` is the home-screen icon (a full square, because phones round the corners themselves). `brand/banner.jpg` is the banner at the top of this page, and `brand/social-preview.png` (1280×640) is the picture shown when someone shares a link to the repository.
 - **Colours and fonts**: headings in gold (`#ffd100`) in Cinzel, text in Alegreya and Alegreya SC, the name in epic purple.
 - All of it is original: no Blizzard logos, icons or fonts.
 
