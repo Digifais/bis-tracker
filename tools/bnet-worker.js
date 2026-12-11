@@ -68,8 +68,8 @@
  *      token (Bot: Reset Token) into the variables above.
  *   2. General Information: Interactions Endpoint URL = this worker's /discord address,
  *      e.g. https://bis-tracker-bnet.digifais.workers.dev/discord (Discord checks it right away: deploy the worker first).
- *   3. Open this worker's /discord/register address once: it adds the commands and the classes' icons (as the bot's
- *      emojis), and links to adding the bot to your server.
+ *   3. Open this worker's /discord/register address: it adds the commands and the class and spec icons (as the bot's
+ *      emojis; the first time, it asks to be opened again for the rest), and links to adding the bot to your server.
  *   4. In the channel for events, type /bisbound-setup (needs Manage Server). Options: ping (a role to mention when an
  *      event is posted), reminder (hours before sign-ups close: mention the linked players who haven't answered; 0 is
  *      off, default 24), start (minutes before the start: mention the line-up; 0 off, default 30), off (stop posting).
@@ -628,6 +628,21 @@ const SU_STATUS = { yes: 'Coming', late: 'Late', maybe: 'Tentative', bench: 'Ben
 const SU_IN = ['yes', 'late'];
 const EV_TYPES = { raid: ['Raid', 0xff8000], dungeon: ['Dungeon', 0x3d9bff], pvp: ['PvP', 0xff4d4d], boss: ['World boss', 0xb048f8], meeting: ['Guild meeting', 0x3fdc5a], other: ['Other', 0xa89f8c] };
 const CLASSES = ['warrior', 'paladin', 'hunter', 'rogue', 'priest', 'shaman', 'mage', 'warlock', 'druid'];
+// the specs' icons, as in data.js
+const SPEC_ICONS = {
+  'warrior-arms': 'ability_warrior_savageblow', 'warrior-fury': 'ability_warrior_innerrage', 'warrior-protection': 'ability_warrior_defensivestance',
+  'paladin-holy': 'spell_holy_holybolt', 'paladin-protection': 'spell_holy_devotionaura', 'paladin-retribution': 'spell_holy_auraoflight',
+  'hunter-beast-mastery': 'ability_hunter_beasttaming', 'hunter-marksmanship': 'ability_marksmanship', 'hunter-survival': 'ability_hunter_swiftstrike',
+  'rogue-assassination': 'ability_rogue_eviscerate', 'rogue-combat': 'ability_backstab', 'rogue-subtlety': 'ability_stealth',
+  'priest-discipline': 'spell_holy_wordfortitude', 'priest-holy': 'spell_holy_guardianspirit', 'priest-shadow': 'spell_shadow_shadowform',
+  'shaman-elemental': 'spell_nature_lightning', 'shaman-enhancement': 'spell_nature_lightningshield', 'shaman-restoration': 'spell_nature_magicimmunity',
+  'mage-arcane': 'spell_holy_magicalsentry', 'mage-fire': 'spell_fire_firebolt02', 'mage-frost': 'spell_frost_frostbolt02',
+  'warlock-affliction': 'spell_shadow_deathcoil', 'warlock-demonology': 'spell_shadow_metamorphosis', 'warlock-destruction': 'spell_shadow_rainoffire',
+  'druid-balance': 'spell_nature_starfall', 'druid-feral-dps': 'ability_druid_catform', 'druid-feral-tank': 'ability_racial_bearform', 'druid-restoration': 'spell_nature_healingtouch',
+};
+// The bot's emoji for a class or spec (bis_priest, bs_prshadow). Short: a post spells each one out, and a column
+// holds 1024 characters.
+const emojiName = key => (key.includes('-') ? `bs_${key.slice(0, 2)}${key.split('-').slice(1).join('').slice(0, 6)}` : `bis_${key}`);
 const TANKS = new Set(['warrior-protection', 'paladin-protection', 'druid-feral-tank']);
 const HEALERS = new Set(['paladin-holy', 'priest-discipline', 'priest-holy', 'shaman-restoration', 'druid-restoration']);
 const MELEE = new Set(['warrior-arms', 'warrior-fury', 'paladin-retribution', 'rogue-assassination', 'rogue-combat', 'rogue-subtlety', 'shaman-enhancement', 'druid-feral-dps', 'hunter-survival']);
@@ -1022,7 +1037,7 @@ function postOf(ev, sus, eid, cfg, role, now = Date.now()) {
   const [typeName, color] = EV_TYPES[ev.type] || EV_TYPES.other;
   const open = !!ev.signup && now < closesAt(ev);
   const emo = cfg.emoji || {};
-  const who = x => `${emo[x.cls] ? emo[x.cls] + ' ' : ''}${x.char}${x.status === 'late' ? ' *(late)*' : ''}`;
+  const who = x => { const ic = emo[`${x.cls}-${x.spec}`] || emo[x.cls]; return `${ic ? ic + ' ' : ''}${x.char}${x.status === 'late' ? ' *(late)*' : ''}`; };
   const list = (xs, sep, max) => {
     let out = '';
     for (let k = 0; k < xs.length; k++) {
@@ -1268,7 +1283,7 @@ function queueSync(env, eid) {
   return st.done;
 }
 
-// GET /discord/register: the commands, and the classes' icons as the bot's emojis. Opened once while setting up.
+// GET /discord/register: the commands, and the class and spec icons as the bot's emojis. Opened while setting up.
 let registeredAt = 0;
 async function register(env) {
   const out = (code, html) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>BiSbound on Discord</title><body style="font:16px/1.5 system-ui;max-width:40rem;margin:2rem auto;padding:0 1rem">${html}`,
@@ -1292,27 +1307,35 @@ async function register(env) {
   ];
   const r = await dapi(env, 'PUT', `/applications/${app}/commands`, cmds);
   if (!r.ok) return out(502, `<p>Discord didn't take the commands (${r.status}). Check DISCORD_APP_ID and DISCORD_BOT_TOKEN.</p>`);
-  // the class icons as application emojis (Discord keeps them; only the missing ones are added)
+  // The class and spec icons as the bot's emojis. Discord keeps them, so only the missing ones are added, at most 20 a
+  // run (two requests each, and Cloudflare allows 50 a run): the first time, this page asks to be opened again.
+  const want = [...CLASSES.map(c => [c, `classicon_${c}`]), ...Object.entries(SPEC_ICONS)];
   const emoji = {};
-  let note = '';
+  let added = 0, stop = '';
   try {
     const have = await dapi(env, 'GET', `/applications/${app}/emojis`);
-    const items = have.ok ? ((await have.json()).items || []) : [];
-    for (const cls of CLASSES) {
-      let e = items.find(x => x.name === `bis_${cls}`);
-      if (!e) {
-        const img = await fetch(`https://wow.zamimg.com/images/wow/icons/large/classicon_${cls}.jpg`);
-        if (!img.ok) continue;
-        const data = `data:image/jpeg;base64,${btoa(String.fromCharCode(...new Uint8Array(await img.arrayBuffer())))}`;
-        const add = await dapi(env, 'POST', `/applications/${app}/emojis`, { name: `bis_${cls}`, image: data });
-        if (add.ok) e = await add.json();
+    if (!have.ok) throw new Error(`Discord didn't list the emojis (${have.status})`);
+    const items = (await have.json()).items || [];
+    for (const [key, icon] of want) {
+      const name = emojiName(key);
+      let e = items.find(x => x.name === name);
+      if (!e && !stop && added < 20) {
+        added++;
+        const img = await fetch(`https://wow.zamimg.com/images/wow/icons/large/${icon}.jpg`);
+        if (img.ok) {
+          const data = `data:image/jpeg;base64,${btoa(String.fromCharCode(...new Uint8Array(await img.arrayBuffer())))}`;
+          const add = await dapi(env, 'POST', `/applications/${app}/emojis`, { name, image: data });
+          if (add.ok) e = await add.json(); else stop = `Discord didn't take ${name} (${add.status})`;
+        }
       }
-      if (e) emoji[cls] = `<:${e.name}:${e.id}>`;
+      if (e) emoji[key] = `<:${e.name}:${e.id}>`;
     }
     const { bot, g } = await botCtx(env);
     await bot.set(`${g}/bot/config`, { emoji }, { merge: true });
-  } catch (e) { note = ` (class icons: ${String((e && e.message) || e).slice(0, 200)})`; }
+  } catch (e) { stop = String((e && e.message) || e).slice(0, 200); }
+  const left = want.length - Object.keys(emoji).length;
+  const note = left ? ` ${left} still to add${stop ? ` (${stop})` : ''}: open this page again in a minute.` : stop ? ` (${stop})` : '';
   const invite = `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(app)}&scope=bot+applications.commands&permissions=536871936`;
-  return out(200, `<h1>BiSbound on Discord</h1><p>Commands registered: <b>/${CMD_ME}</b> and <b>/${CMD_SETUP}</b>. Class icons: ${Object.keys(emoji).length} of ${CLASSES.length}${note}.</p>
+  return out(200, `<h1>BiSbound on Discord</h1><p>Commands registered: <b>/${CMD_ME}</b> and <b>/${CMD_SETUP}</b>. Class and spec icons: ${Object.keys(emoji).length} of ${want.length}.${note}</p>
 <p>Next: <a href="${invite}">add the bot to your Discord server</a> (it asks for View Channels and Manage Webhooks). Then type <b>/${CMD_SETUP}</b> in the channel for events.</p>`);
 }
