@@ -561,7 +561,7 @@ footer.foot dd { margin: 0; line-height: 1.4; color: #a39883; }
 
 /* Battle.net gear sync, under the character's gear */
 .bnetbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.875rem; margin: 0 0 1rem; padding: 0.875rem 0 1rem; border-bottom: 1px solid rgba(107, 85, 50, .3); font-size: 0.875rem; }
-/* Battle.net's blue, in its plain sans-serif: it's their service, so it looks like theirs (no logo: that's Blizzard's) */
+/* Battle.net's blue, in its plain sans-serif, with Battle.net's own logo: it's their service, so it looks like theirs */
 .bnetbtn {
   display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.6875rem 1.25rem; border: 0; border-radius: 4px; cursor: pointer;
   font: 600 0.9375rem/1.1 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; letter-spacing: .01em; color: #fff;
@@ -586,11 +586,12 @@ footer.foot dd { margin: 0; line-height: 1.4; color: #a39883; }
 .bpwho { display: flex; flex-direction: column; min-width: 0; }
 .bpwho b { font-size: 1.0625rem; }
 .bpchar .bpform, .bpchar .bpnote { grid-column: 1 / -1; margin: 0.25rem 0 0; }
-.bnetbtn.signin.big { font-size: 1.125rem; padding: 0.875rem 1.75rem; }
+/* the big one: signing in on the landing page, and syncing your gear */
+.bnetbtn.big { font-size: 1.125rem; padding: 0.875rem 1.75rem; }
 .bnetbtn:disabled { cursor: default; filter: saturate(.7) brightness(.85); }
 .bnetbtn svg { width: 1.125rem; height: 1.125rem; flex: none; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 .bnetbtn svg.bnetlogo { width: 1.25rem; height: 1.25rem; fill: currentColor; stroke: none; }
-.bnetbtn.big svg.bnetlogo { width: 1.5rem; height: 1.5rem; }
+.bnetbtn.big svg { width: 1.5rem; height: 1.5rem; } /* the logo, and the arrows that take its place while syncing: the same size, so the button doesn't jump */
 .bnetbtn.busy svg { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (max-width: 720px) { .bnetbtn { flex: 1 1 100%; justify-content: center; } }
