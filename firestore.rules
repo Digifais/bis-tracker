@@ -64,6 +64,10 @@ service cloud.firestore {
     // The Worker's daily clean-up (tools/bnet-worker.js) signs in as this account. It may only list the Battle.net data
     // above (across all users) and delete what is past its expireAt; nothing else in these rules lets it in.
     function isCleanup() { return signedIn() && request.auth.uid == 'svc-bnet-cleanup' && request.auth.token.cleanup == true; }
+    // The Discord bot (the same worker) signs in as this account. It reads the guild's events, sign-ups, members and
+    // absences, and keeps its own documents (bot, dposts, dlinks below). A sign-up from Discord isn't the bot's: the worker
+    // saves it as the player themself, so the sign-up rules below check it like one from the site.
+    function isBot() { return signedIn() && request.auth.uid == 'svc-discord' && request.auth.token.get('discord', false) == true; }
     match /{path=**}/bnet/{charId} {
       allow list: if isCleanup();
       allow delete: if isCleanup() && resource.data.expireAt < request.time;
@@ -105,7 +109,7 @@ service cloud.firestore {
             && d.status in ['pending', 'member', 'officer', 'owner', 'webmaster', 'blocked'] && d.get('via', 'game') in ['game', 'invite'];
         }
         function viaOf(d) { return d.get('via', 'game'); }
-        allow read: if isOwner(mid) || isMember();
+        allow read: if isOwner(mid) || isMember() || isBot();
         allow create: if isOwner(mid) && memberFields(request.resource.data) && (
           // the webmaster, when the guild page sets itself up (first: site/config isn't there yet then)
           (viaOf(request.resource.data) == 'game' && request.resource.data.status == 'webmaster' && isWebmaster()
@@ -156,7 +160,7 @@ service cloud.firestore {
             // sign-ups close this many hours before the start
             && (!('close' in d) || (d.close is number && d.close >= 0 && d.close <= 168));
         }
-        allow read: if isMember();
+        allow read: if isMember() || isBot();
         allow create, update: if isOfficer() && eventFields(request.resource.data);
         allow delete: if isOfficer();
       }
@@ -181,7 +185,7 @@ service cloud.firestore {
             && d.status in ['yes', 'late', 'maybe', 'bench', 'no'] && d.role in ['tank', 'healer', 'dps']
             && d.note is string && d.note.size() <= 80 && d.pick in ['', 'confirmed', 'bench', 'noshow'];
         }
-        allow read: if isMember();
+        allow read: if isMember() || isBot();
         // your own sign-up; you can't pick yourself, only clear the officers' pick
         allow create: if isMember() && request.resource.data.uid == request.auth.uid
           && signupFields(request.resource.data) && request.resource.data.pick == ''
@@ -208,12 +212,29 @@ service cloud.firestore {
 
       // Absences: the days you're away, so you show as Absent on those events. Document id: your uid.
       match /away/{u} {
-        allow read: if isMember();
+        allow read: if isMember() || isBot();
         allow create, update: if isMember() && u == request.auth.uid
           && request.resource.data.keys().hasOnly(['uid', 'name', 'list', 'at'])
           && request.resource.data.uid == u && validName(request.resource.data.name, 40)
           && request.resource.data.list is list && request.resource.data.list.size() <= 20;
         allow delete: if (signedIn() && u == request.auth.uid) || isOfficer();
+      }
+      // The Discord bot (tools/bnet-worker.js). bot/config: its settings (/bisbound-setup in Discord), which members see;
+      // bot/hook: the webhook it posts with, only for the bot. dposts/{eventId}: its post of each event.
+      match /bot/{doc} {
+        allow read: if isBot() || (doc == 'config' && isMember());
+        allow write: if isBot();
+      }
+      match /dposts/{eid} {
+        allow read: if isMember() || isBot();
+        allow write: if isBot();
+      }
+      // A Discord account linked to a player. Document id: the Discord account's id. Only the bot writes them (after the
+      // player confirmed it on the site); you see and remove your own, officers remove anyone's.
+      match /dlinks/{did} {
+        allow read: if isBot() || (signedIn() && resource.data.uid == request.auth.uid) || isOfficer();
+        allow create, update: if isBot();
+        allow delete: if isBot() || (signedIn() && resource.data.uid == request.auth.uid) || isOfficer();
       }
     }
   }

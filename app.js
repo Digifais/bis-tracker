@@ -18,7 +18,7 @@
   };
   const SU_STATUS = { yes: 'Coming', late: 'Late', maybe: 'Tentative', bench: 'Bench', no: 'Absent' };
   const SU_IN = ['yes', 'late']; // these take a spot in the raid
-  const MELEE = new Set(['warrior-arms', 'warrior-fury', 'paladin-retribution', 'rogue-assassination', 'rogue-combat', 'rogue-subtlety', 'shaman-enhancement', 'druid-feral']);
+  const MELEE = new Set(['warrior-arms', 'warrior-fury', 'paladin-retribution', 'rogue-assassination', 'rogue-combat', 'rogue-subtlety', 'shaman-enhancement', 'druid-feral-dps']);
   // Buffs that only reach your own party, so they matter for raid groups
   const PARTY_BUFFS = [
     { name: 'Battle Shout', icon: 'ability_warrior_battleshout', has: x => x.cls === 'warrior' },
@@ -260,17 +260,19 @@
     }
     return { token: m[2], chars, after };
   })();
-  const [HASH_TAB, HASH_SUB] = location.hash.slice(1).split('/');
+  // #guild/calendar/<event id> opens that event (the Discord bot's posts link there)
+  const [HASH_TAB, HASH_SUB, HASH_EV] = location.hash.slice(1).split('/');
   const UI = {
     tab: ['character', 'plan', 'raid', 'sim', 'guild', 'settings'].includes(HASH_TAB) ? HASH_TAB : 'character',
     gtab: GTABS.includes(HASH_SUB) ? HASH_SUB : GTABS[0], // Guild sub-tab
     cal: null,           // calendar month shown { y, m }; null = this month
     calPick: null,       // the year the month picker shows while it's open; null = closed
     calYears: null,      // the first year of the picker's year grid while it shows years; null = it shows months
-    ev: null,            // calendar: the event that is open
+    ev: HASH_TAB === 'guild' && HASH_SUB === 'calendar' && /^[\w-]{1,100}$/.test(HASH_EV || '') ? HASH_EV : null, // calendar: the event that is open
     edit: null,          // calendar: the event form { id (null = new), date, n }
     slot: 'head',
     join: null,          // { gid, code, name } from an invite link
+    dlink: null,         // { code, name, exp, busy } from the Discord bot's "Link to BiSbound" button
     gfilter: 'all',
     gwish: false,
     addChar: false,
@@ -286,6 +288,16 @@
   if (BNET_BACK && BNET_BACK.token && BNET_BACK.after === 'delete') { UI.delAsk = true; UI.tab = 'settings'; } // signed in again to delete your data
   const jm = location.hash.match(/^#join=([A-Za-z0-9]+)\.([A-Za-z0-9]+)$/);
   if (jm) { UI.join = { gid: jm[1], code: jm[2], name: null }; UI.tab = 'guild'; }
+  // The Discord bot's "Link to BiSbound": #dlink=<code>. The code (signed by the worker) names the Discord account; you
+  // confirm it on Settings, and the worker checks the code again.
+  const dm = location.hash.match(/^#dlink=([\w-]{10,600}\.[\w-]{43})$/);
+  if (dm) {
+    try {
+      const x = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(dm[1].split('.')[0].replace(/-/g, '+').replace(/_/g, '/')), ch => ch.charCodeAt(0))));
+      UI.dlink = { code: dm[1], name: String(x.n || 'your Discord account').slice(0, 40), exp: Number(x.e) || 0, busy: false };
+      UI.tab = 'settings';
+    } catch { /* not a code */ }
+  }
 
   // A copy from before dual spec is saved without the off-spec fields, so it keeps reading as "off spec unknown"
   // (and an off spec from another computer can still be put back) until someone picks one here.
@@ -750,7 +762,7 @@
     </header>`;
   }
 
-  const tabHash = () => '#' + UI.tab + (UI.tab === 'guild' && UI.gtab !== GTABS[0] ? '/' + UI.gtab : '');
+  const tabHash = () => '#' + UI.tab + (UI.tab === 'guild' && (UI.gtab !== GTABS[0] || UI.ev) ? '/' + UI.gtab + (UI.gtab === 'calendar' && UI.ev ? '/' + UI.ev : '') : '');
 
   function renderTabs(p) {
     const pendingN = G.approved && G.officer ? G.members.filter(m => m.status === 'pending').length : 0;
@@ -1245,6 +1257,29 @@
     try { t = fb && fb.auth.currentUser ? await fb.auth.currentUser.getIdToken() : null; } catch { t = null; }
     return fetch(url, t ? { headers: { Authorization: `Bearer ${t}` } } : undefined);
   }
+  // POST to the worker with your sign-in: { status, ...answer }
+  async function workerPost(path, body) {
+    const t = fb && fb.auth.currentUser ? await fb.auth.currentUser.getIdToken() : null;
+    if (!t || !BNET_URL) return { status: 0 };
+    const r = await fetch(BNET_URL + path, { method: 'POST', headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    let out = {};
+    try { out = await r.json(); } catch { /* no answer */ }
+    return { ...out, status: r.status };
+  }
+  // The Discord bot (the worker) posts the guild's events: tell it which ones changed, so their posts follow.
+  function discordSync(eids) {
+    const list = [...new Set(eids || [])].filter(Boolean).slice(0, 12);
+    if (list.length && G.discord && G.discord.on) workerPost('discord/sync', { eids: list }).catch(() => {});
+  }
+  const myDlink = () => G.dlinks.find(l => l.uid === uid()) || null;
+  // Signing up from Discord works while your last sign-in here is at most 14 days old: a newer sign-in renews the link.
+  let dlinkRenewed = false;
+  function renewDlink() {
+    const l = myDlink();
+    if (dlinkRenewed || !l || !(cloud.authAt > (l.seen || 0) + 36e5)) return;
+    dlinkRenewed = true;
+    workerPost('discord/link', {}).catch(() => {});
+  }
   const hasBnet = c => !!(c && (c.worn || c.avatar || c.level));
   function dropBnet(c) {
     c.worn = null; c.avatar = null; c.level = null; c.bnetAt = 0;
@@ -1638,7 +1673,7 @@
   }
 
   /* ================= guild ================= */
-  const G = { gid: null, guild: null, me: null, members: [], cards: [], events: [], signups: [], away: {}, comps: {}, invite: null, approved: false, officer: false, removed: false, loading: false, publishSoon: false, wait: new Set() };
+  const G = { gid: null, guild: null, me: null, members: [], cards: [], events: [], signups: [], away: {}, comps: {}, discord: null, dlinks: [], invite: null, approved: false, officer: false, removed: false, loading: false, publishSoon: false, wait: new Set() };
   // Still finding out who you are or what your guild has: show "Loading…" rather than a signed-out or empty screen for a moment.
   const guildPending = () => cloudReady && (cloud.loading || G.loading || (!!cloud.user && cloud.siteGid === undefined) || (!!G.gid && !G.me && !G.removed) || G.wait.size > 0);
   const LOADING_GUILD = '<section class="frame"><div class="frame-title">Guild</div><p>Loading your guild…</p></section>';
@@ -2333,6 +2368,29 @@
           ${act ? `<span class="mact">${act}</span>` : ''}</div>`;
       }).join('')}</div>` : '<p class="empty-note">No other members yet. They show up when they sign in.</p>'}
       <p class="fineprint">Blocking takes someone off the guild pages, even while they're in the guild in the game. Let them back in to undo it.</p>
+    </section>
+    ${discordManage()}`;
+  }
+  function discordManage() {
+    const d = G.discord;
+    const head = '<div class="frame-title">Discord<small>The BiSbound bot posts events in Discord, with sign-up buttons</small></div>';
+    if (!d || !d.server) {
+      return `<section class="frame">${head}<p class="fineprint">Not set up yet. It needs the guild's Discord server and the BiSbound worker on Cloudflare: see "Discord" at the top of tools/bnet-worker.js.</p></section>`;
+    }
+    const members = G.members.filter(m => approvedStatus(m.status));
+    const linked = new Set(G.dlinks.map(l => l.uid));
+    const not = members.filter(m => !linked.has(m.uid)).map(m => m.name).sort((a, b) => a.localeCompare(b));
+    const day = ms => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+    const how = [
+      d.role ? 'a new event mentions a role' : 'a new event mentions no one',
+      d.remind ? `${d.remind} h before sign-ups close it mentions who hasn't answered` : 'no reminder before sign-ups close',
+      d.start ? `${d.start} min before the start it mentions the line-up` : 'no reminder at the start',
+    ];
+    return `<section class="frame">${head}
+      <p>${d.on ? `Posting events in <b>#${esc(d.chName || 'a channel')}</b>, two weeks ahead` : 'Not posting events: turned off'}${d.by ? ` (set up by ${esc(d.by)}${d.at ? `, ${day(d.at)}` : ''})` : ''}.</p>
+      ${d.on ? `<p class="fineprint">${how.join('; ').replace(/^./, c => c.toUpperCase())}. Change it with <b>/bisbound-setup</b> in Discord (needs Manage Server).</p>` : '<p class="fineprint">Start it again with <b>/bisbound-setup</b> in Discord.</p>'}
+      <p>${linked.size ? `${members.filter(m => linked.has(m.uid)).length} of ${plural(members.length, 'member')} linked their Discord account.` : 'No one linked their Discord account yet: the first sign-up button they click asks for it.'}</p>
+      ${not.length && linked.size ? `<details data-fold="dnot"${UI.folds.has('dnot') ? ' open' : ''}><summary>Not linked (${not.length})</summary><p class="fineprint">${not.map(esc).join(', ')}</p></details>` : ''}
     </section>`;
   }
 
@@ -2418,8 +2476,36 @@
     </section>`;
   }
 
+  // Settings: your Discord link, or confirming one (#dlink from the bot)
+  function discordCard() {
+    const d = UI.dlink;
+    const head = '<div class="frame-title">Discord<small>Sign up for events from the guild\'s Discord</small></div>';
+    if (d && (!cloud.user || (!G.approved && !guildPending()))) {
+      return `<section class="frame" id="discord">${head}<p>To link the Discord account <b>${esc(d.name)}</b>: sign in with Battle.net (Cloud sync, below) as a member of the guild, then confirm it here.</p></section>`;
+    }
+    if (!G.approved) return '';
+    const mine = myDlink();
+    let body;
+    if (d && Date.now() > d.exp) {
+      body = `<p>This link from Discord is too old. Click a sign-up button in Discord again (or type <b>/bisbound</b> there) and use the new link.</p>
+        <div class="row"><button class="btn dark" data-act="dlinkno">OK</button></div>`;
+    } else if (d) {
+      body = `<p>Link the Discord account <b>${esc(d.name)}</b> to your BiSbound account, <b>${esc(G.me.name)}</b>? Then the sign-up buttons under events in Discord sign you up here.</p>
+        ${mine ? `<p class="fineprint">It replaces your link to ${esc(mine.dname || 'another Discord account')}.</p>` : ''}
+        <p class="fineprint">Only if you clicked the button in Discord yourself: that Discord account can then sign you up for events and off them.</p>
+        <div class="row"><button class="btn" data-act="dlinkyes" ${d.busy ? 'disabled' : ''}>${d.busy ? 'Linking…' : 'Link it'}</button><button class="btn dark" data-act="dlinkno">Cancel</button></div>`;
+    } else if (mine) {
+      body = `<p>Linked to the Discord account <b>${esc(mine.dname || '')}</b>: the sign-up buttons under events in Discord sign you up here.</p>
+        <p class="fineprint">That works while your last sign-in here is at most 14 days old. Type <b>/bisbound</b> in Discord to see your next events.</p>
+        <div class="row"><button class="btn dark" data-act="dunlink">Unlink</button></div>`;
+    } else if (G.discord && G.discord.on) {
+      body = `<p>Not linked. Click a sign-up button under an event in Discord${G.discord.chName ? ` (#${esc(G.discord.chName)})` : ''}, or type <b>/bisbound</b> there, and follow its link.</p>`;
+    } else return '';
+    return `<section class="frame" id="discord">${head}${body}</section>`;
+  }
   function renderSettings() {
     return `<div class="settings">
+      ${UI.dlink ? discordCard() : ''}
       ${charCard()}
       ${listCard()}
       ${goalCard()}
@@ -2428,6 +2514,7 @@
         <div class="frame-title">Cloud sync<small>Same characters on every computer</small></div>
         <div id="syncBox">${syncBoxInner()}</div>
       </section>
+      ${UI.dlink ? '' : discordCard()}
       <section class="frame">
         <div class="frame-title">Backup<small>Copy your characters by hand</small></div>
         <p>Copy this code and paste it on another computer under Import. Works without signing in.</p>
@@ -2785,8 +2872,8 @@
       render();
       const f = app.querySelector('.calmonth'); if (f) f.focus();
     },
-    evopen(b) { UI.ev = b.dataset.id; UI.edit = null; UI.gsel = null; render(); showCalSide(); },
-    evclose() { UI.ev = null; UI.gsel = null; render(); },
+    evopen(b) { UI.ev = b.dataset.id; UI.edit = null; UI.gsel = null; history.replaceState(null, '', tabHash()); render(); showCalSide(); },
+    evclose() { UI.ev = null; UI.gsel = null; history.replaceState(null, '', tabHash()); render(); },
     evview(b) { UI.evView = b.dataset.v; UI.gsel = null; render(); },
     gpick(b) {
       const e = G.events.find(x => x.id === UI.ev), u = b.dataset.uid, s = UI.gsel;
@@ -2831,11 +2918,36 @@
         for (const x of G.signups.filter(y => y.eid === e.id)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'signups', `${e.id}_${x.uid}`)).catch(() => {});
         await fb.fsM.deleteDoc(ref('guilds', G.gid, 'comps', e.id)).catch(() => {});
         await fb.fsM.deleteDoc(ref('guilds', G.gid, 'events', e.id));
+        discordSync([e.id]);
         UI.ev = null;
         toast(`${esc(e.title)} is cancelled`);
       });
     },
     gjoincancel() { UI.join = null; history.replaceState(null, '', tabHash()); render(); },
+    async dlinkyes() {
+      const d = UI.dlink;
+      if (!d || d.busy || !G.approved) return;
+      d.busy = true; render();
+      let r;
+      try { r = await workerPost('discord/link', { code: d.code }); } catch { r = { status: 0 }; }
+      d.busy = false;
+      if (r.status === 200) {
+        UI.dlink = null; history.replaceState(null, '', tabHash());
+        dlinkRenewed = true;
+        toast(`Linked to ${esc(r.dname || d.name)} on Discord. The sign-up buttons there sign you up here now.`);
+      } else {
+        toast(r.error === 'code' ? 'This link is too old. Click a sign-up button in Discord again for a new one.'
+          : r.error === 'member' ? 'Only members of the guild here can link their Discord account.'
+          : 'Couldn\'t link it. Try again in a minute.');
+      }
+      render();
+    },
+    dlinkno() { UI.dlink = null; history.replaceState(null, '', tabHash()); render(); },
+    dunlink() {
+      const l = myDlink();
+      if (!l || !confirm(`Unlink the Discord account ${l.dname || ''}? Its sign-up buttons then no longer sign you up.`)) return;
+      guildOp(async () => { await fb.fsM.deleteDoc(ref('guilds', G.gid, 'dlinks', l.id)); toast('Discord unlinked'); });
+    },
   };
   let editSeq = 0; // a new event form starts empty, even right after another one
   // On narrow screens the event panel sits below the month: bring it into view.
@@ -2924,7 +3036,11 @@
       if (t.name === 'size') delete t.dataset.auto; // your own pick stays
       return;
     }
-    if (t.dataset.supick) { if (G.officer) guildOp(() => fb.fsM.setDoc(ref('guilds', G.gid, 'signups', t.dataset.supick), { pick: ['confirmed', 'bench', 'noshow'].includes(t.value) ? t.value : '' }, { merge: true })); return; }
+    if (t.dataset.supick) {
+      const sid = t.dataset.supick;
+      if (G.officer) guildOp(async () => { await fb.fsM.setDoc(ref('guilds', G.gid, 'signups', sid), { pick: ['confirmed', 'bench', 'noshow'].includes(t.value) ? t.value : '' }, { merge: true }); discordSync([sid.split('_')[0]]); });
+      return;
+    }
     switch (t.dataset.bind) {
       case 'charName': C.name = t.value.trim().replace(/\s+/g, ' ').slice(0, NAME_MAX) || C.name; UI.bnetErr = ''; commit(); break;
       case 'reals': C.reals = Math.max(0, parseInt(t.value, 10) || 0); commit(); break;
@@ -3020,11 +3136,14 @@
       const times = id ? 1 : clampInt(data.repeat, 1, 12) || 1;
       guildOp(async () => {
         let firstId = id;
+        const ids = [];
         for (let k = 0; k < times; k++) {
           const r = id ? ref('guilds', G.gid, 'events', id) : fb.fsM.doc(col('guilds', G.gid, 'events'));
           firstId = firstId || r.id;
+          ids.push(r.id);
           await fb.fsM.setDoc(r, { ...base, start: new Date(y, mo - 1, d + 7 * k, h, mi || 0).getTime() }); // local time, also across summer time
         }
+        discordSync(ids);
         Object.assign(UI, { edit: null, ev: firstId, cal: { y, m: mo - 1 } });
         toast(id ? 'Event saved' : times > 1 ? `${times} weekly events added` : 'Event added');
       });
@@ -3660,7 +3779,7 @@
     // was refused while the old status no longer matched the sign-in's rank
     if (G.approved !== wasApproved || G.officer !== wasOfficer || (G.officer && G.me.status !== wasStatus)) {
       stopAll(gApprovedSubs);
-      G.members = []; G.cards = []; G.events = []; G.signups = []; G.away = {}; G.comps = {}; G.invite = null;
+      G.members = []; G.cards = []; G.events = []; G.signups = []; G.away = {}; G.comps = {}; G.discord = null; G.dlinks = []; G.invite = null;
       const LISTS = ['members', 'chars', 'events', 'signups'];
       LISTS.forEach(k => G.wait.delete(k));
       if (G.approved) {
@@ -3678,6 +3797,10 @@
         gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'signups'), s => { G.wait.delete('signups'); G.signups = s.docs.map(d => d.data()).filter(x => x && x.eid && x.uid); render(); }, failed('signups')));
         gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'comps'), s => { G.comps = Object.fromEntries(s.docs.map(d => [d.id, d.data()])); render(); }, () => {}));
         gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'away'), s => { G.away = Object.fromEntries(s.docs.map(d => [d.id, cleanAway(d.data())])); render(); }, () => {}));
+        // the Discord bot: its settings, and the linked Discord accounts (yours; officers see everyone's)
+        gApprovedSubs.push(fb.fsM.onSnapshot(ref('guilds', gid, 'bot', 'config'), s => { G.discord = s.exists() ? s.data() : null; render(); }, () => {}));
+        const dq = G.officer ? col('guilds', gid, 'dlinks') : fb.fsM.query(col('guilds', gid, 'dlinks'), fb.fsM.where('uid', '==', uid()));
+        gApprovedSubs.push(fb.fsM.onSnapshot(dq, s => { G.dlinks = s.docs.map(d => ({ ...d.data(), id: d.id })).filter(x => x && x.uid); renewDlink(); render(); }, () => {}));
         if (G.officer) gApprovedSubs.push(fb.fsM.onSnapshot(ref('guilds', gid, 'secret', 'invite'), s => { G.invite = s.exists() ? s.data().code : null; render(); }, () => {}));
         if (!wasApproved) G.publishSoon = true;
       }
@@ -3853,6 +3976,7 @@
     };
     guildOp(async () => {
       await fb.fsM.setDoc(ref('guilds', G.gid, 'signups', `${ev.id}_${uid()}`), doc);
+      discordSync([ev.id]);
       const st = myState(ev);
       if (onlyNote) { toast(note ? 'Note saved' : 'Note removed'); return; }
       toast(`${esc(ev.title)}: ${esc(st ? st.label : SU_STATUS[status])}${status === 'no' ? '' : ` as ${esc(c.name)}`}${st && st.k === 'bench' && SU_IN.includes(status) ? ' (the raid is full)' : ''}`);
@@ -3867,10 +3991,12 @@
     const list = awayList(uid()).filter(r => r.to >= today).concat({ from, to, note }).sort((a, b) => a.from.localeCompare(b.from)).slice(-20);
     guildOp(async () => {
       await fb.fsM.setDoc(ref('guilds', G.gid, 'away', uid()), { uid: uid(), name: G.me.name, list, at: Date.now() });
+      const changed = [];
       for (const e of G.events.filter(x => x.signup && suOpen(x) && from <= evDay(x) && evDay(x) <= to)) {
         const m = mySignup(e.id);
-        if (m && m.status !== 'no') await fb.fsM.setDoc(ref('guilds', G.gid, 'signups', `${e.id}_${uid()}`), { ...m, status: 'no', pick: '', note: m.note || note || 'Away' });
+        if (m && m.status !== 'no') { await fb.fsM.setDoc(ref('guilds', G.gid, 'signups', `${e.id}_${uid()}`), { ...m, status: 'no', pick: '', note: m.note || note || 'Away' }); changed.push(e.id); }
       }
+      discordSync(changed);
       toast(`Away ${esc(fmtRange({ from, to }))}`);
     });
   }
@@ -3880,16 +4006,25 @@
     guildOp(() => (list.length ? fb.fsM.setDoc(ref('guilds', G.gid, 'away', uid()), { uid: uid(), name: G.me.name, list, at: Date.now() })
       : fb.fsM.deleteDoc(ref('guilds', G.gid, 'away', uid()))));
   }
+  // what someone leaving takes along: their sign-ups (the bot's posts follow) and their Discord link
+  const upcomingOf = u => G.signups.filter(x => x.uid === u).map(x => x.eid).filter(eid => { const e = G.events.find(y => y.id === eid); return e && evEnd(e) > Date.now(); });
+  async function dropDlinks(u, gid = G.gid) { for (const l of G.dlinks.filter(x => x.uid === u)) await fb.fsM.deleteDoc(ref('guilds', gid, 'dlinks', l.id)).catch(() => {}); }
   async function blockMember(m) {
+    const evs = upcomingOf(m);
     await fb.fsM.deleteDoc(ref('guilds', G.gid, 'away', m)).catch(() => {});
     for (const su of G.signups.filter(x => x.uid === m)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'signups', `${su.eid}_${m}`)).catch(() => {});
+    await dropDlinks(m);
+    discordSync(evs);
     for (const card of G.cards.filter(x => x.uid === m)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'chars', `${m}_${card.charId}`));
     await setMember(m, { status: 'blocked' });
   }
   const setMember = (m, data) => fb.fsM.setDoc(ref('guilds', G.gid, 'members', m), data, { merge: true });
   async function removeMember(m) {
+    const evs = upcomingOf(m);
     await fb.fsM.deleteDoc(ref('guilds', G.gid, 'away', m)).catch(() => {});
     for (const su of G.signups.filter(x => x.uid === m)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'signups', `${su.eid}_${m}`)).catch(() => {});
+    await dropDlinks(m);
+    discordSync(evs);
     for (const card of G.cards.filter(x => x.uid === m)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'chars', `${m}_${card.charId}`));
     await fb.fsM.deleteDoc(ref('guilds', G.gid, 'members', m));
   }
@@ -3898,8 +4033,11 @@
     if (G.approved) for (const c of new Set(Object.keys(L.chars).concat(G.cards.filter(x => x.uid === uid()).map(x => x.charId)))) {
       await fb.fsM.deleteDoc(ref('guilds', gid, 'chars', `${uid()}_${c}`)).catch(() => {});
     }
+    const evs = upcomingOf(uid());
     for (const su of G.signups.filter(x => x.uid === uid())) await fb.fsM.deleteDoc(ref('guilds', gid, 'signups', `${su.eid}_${su.uid}`)).catch(() => {});
     if (G.away[uid()]) await fb.fsM.deleteDoc(ref('guilds', gid, 'away', uid())).catch(() => {});
+    await dropDlinks(uid(), gid);
+    discordSync(evs);
     if (G.me) await fb.fsM.deleteDoc(ref('guilds', gid, 'members', uid()));
     if (hasAccess()) await setProfile({ guild: null }).catch(() => {});
   }
