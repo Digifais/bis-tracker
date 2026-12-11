@@ -855,6 +855,49 @@ footer.foot .footorn + .fan { margin-top: 0; padding-top: 0; border-top: 0; } /*
 .chip.bench { color: var(--muted); }
 .sub-h small { color: var(--muted); font-size: 0.8125rem; }
 .noans { margin: 0; color: var(--muted); font-size: 0.875rem; }
+/* the event page: full width, sign-ups in class columns */
+.view > .evpage { margin-top: 1.625rem; }
+.evpage section.frame { padding: 0 1.25rem 1.25rem; }
+.suclose { margin: 0 0 0.625rem; font-size: 0.875rem; color: var(--muted); }
+.suclose b { color: var(--ink); font-weight: 700; }
+.suchars { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+.suchar { display: flex; align-items: center; gap: 0.375rem; padding: 0.25rem 0.625rem 0.25rem 0.25rem; border: 1px solid var(--bronze); border-radius: 0.375rem; background: rgba(0,0,0,.35); color: var(--ink); font: inherit; cursor: pointer; }
+.suchar img { width: 1.5rem; height: 1.5rem; border-radius: 0.1875rem; box-shadow: 0 0 0 1px #000; }
+.suchar b { color: var(--cc); }
+.suchar small { color: var(--muted); }
+.suchar:hover { border-color: var(--gold-dim); background: rgba(255, 209, 0, .06); }
+.suchar.on { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold); background: rgba(255, 209, 0, .08); }
+.sunoterow { display: flex; gap: 0.375rem; }
+.sunoterow input { flex: 1; min-width: 0; }
+.clscols { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 12rem), 1fr)); gap: 0.625rem; margin: 0.75rem 0; }
+.clscol { padding: 0.375rem 0.5rem 0.5rem; border: 1px solid rgba(107, 85, 50, .4); border-top: 2px solid var(--cc); border-radius: 0.375rem; background: rgba(0,0,0,.22); }
+.clshead { display: flex; align-items: center; gap: 0.375rem; margin-bottom: 0.25rem; font: 700 0.9375rem 'Alegreya SC', serif; color: var(--cc); }
+.clshead img { width: 1.25rem; height: 1.25rem; border-radius: 0.1875rem; box-shadow: 0 0 0 1px #000; }
+.clshead small { margin-left: auto; color: var(--muted); font-size: 0.8125rem; }
+.sunum { min-width: 1.125rem; text-align: right; font: 700 0.75rem 'Alegreya SC', serif; color: var(--muted); }
+.surow.mine { margin: 0 -0.25rem; padding: 2px 0.25rem; border-radius: 0.25rem; background: rgba(255, 209, 0, .08); }
+.surow .why { color: var(--muted); font-size: 0.75rem; font-style: italic; }
+.clscol .surow .sunote { padding-left: 2.875rem; }
+.clscol .surow { column-gap: 0.3125rem; }
+.clscol .surow .supick { padding: 0 0.125rem; font-size: 0.6875rem; }
+@media (max-width: 560px) {
+  .clscols { grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+  .clscol { padding: 0.3125rem 0.375rem 0.375rem; }
+  .clscol .surow .supick { margin-left: 1.625rem; }
+  .clscol .surow .sunote { padding-left: 1.625rem; }
+}
+.suextra { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 0 1.25rem; }
+.sugroup .sub-h { margin-top: 0.75rem; }
+.sustat.st-closed, .me.st-bench { color: var(--muted); }
+.awayf { margin-top: 1.125rem; }
+.awlist { display: grid; gap: 0.25rem; }
+.awrow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.5rem; font-size: 0.9375rem; }
+.awrow span { color: var(--ink); }
+.awrow small { color: var(--muted); font-style: italic; }
+.awrow .linkbtn { margin-left: auto; font-size: 0.8125rem; }
+.awform { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin-top: 0.625rem; }
+.awform label { display: flex; flex-direction: column; gap: 0.1875rem; font: 700 0.75rem 'Alegreya SC', serif; color: var(--muted); }
+.awform .full { grid-column: 1 / -1; }
 /* A real checkbox drawn like the app's tick boxes (.check) */
 .addform .tickrow { flex-direction: row; align-items: center; gap: 0.625rem; padding: 2px 0; font: 500 0.9375rem 'Alegreya', serif; color: var(--ink); cursor: pointer; }
 .tickrow input[type=checkbox] {

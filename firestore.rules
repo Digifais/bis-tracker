@@ -148,11 +148,13 @@ service cloud.firestore {
       // Guild calendar: the leader and officers plan events, everyone in the guild sees them.
       match /events/{eid} {
         function eventFields(d) {
-          return d.keys().hasOnly(['title', 'type', 'start', 'dur', 'notes', 'signup', 'size', 'tanks', 'healers', 'by', 'at'])
+          return d.keys().hasOnly(['title', 'type', 'start', 'dur', 'notes', 'signup', 'size', 'tanks', 'healers', 'close', 'by', 'at'])
             && validName(d.title, 60) && d.type in ['raid', 'dungeon', 'pvp', 'boss', 'meeting', 'other']
             && d.start is number && d.dur is number && d.dur > 0 && d.dur <= 1440
             && d.notes is string && d.notes.size() <= 1000 && d.signup is bool
-            && d.size is number && d.tanks is number && d.healers is number;
+            && d.size is number && d.tanks is number && d.healers is number
+            // sign-ups close this many hours before the start
+            && (!('close' in d) || (d.close is number && d.close >= 0 && d.close <= 168));
         }
         allow read: if isMember();
         allow create, update: if isOfficer() && eventFields(request.resource.data);
@@ -160,25 +162,46 @@ service cloud.firestore {
       }
 
       // Sign-ups for an event. Document id: {eventId}_{uid}. pick is the officers' call: confirmed or bench.
+      // at is your place in line: it stays, or it's now (so nobody jumps the queue).
       match /signups/{sid} {
+        function stillOpen(d) {
+          let ev = get(/databases/$(database)/documents/guilds/$(gid)/events/$(d.eid)).data;
+          return request.time.toMillis() < ev.start - ev.get('close', 0) * 3600000;
+        }
+        function fairAt(d) {
+          return d.at is number && ((resource != null && resource.data.at == d.at)
+            || (d.at > request.time.toMillis() - 600000 && d.at < request.time.toMillis() + 600000));
+        }
         function signupFields(d) {
           return d.keys().hasOnly(['eid', 'uid', 'name', 'charId', 'char', 'cls', 'spec', 'role', 'status', 'note', 'pick', 'at'])
             && d.eid is string && sid == d.eid + '_' + d.uid
             && exists(/databases/$(database)/documents/guilds/$(gid)/events/$(d.eid))
             && validName(d.name, 40) && validName(d.char, 40)
-            && d.status in ['yes', 'late', 'maybe', 'no'] && d.role in ['tank', 'healer', 'dps']
+            && d.status in ['yes', 'late', 'maybe', 'bench', 'no'] && d.role in ['tank', 'healer', 'dps']
             && d.note is string && d.note.size() <= 80 && d.pick in ['', 'confirmed', 'bench'];
         }
         allow read: if isMember();
         // your own sign-up; you can't pick yourself, only clear the officers' pick
         allow create: if isMember() && request.resource.data.uid == request.auth.uid
-          && signupFields(request.resource.data) && request.resource.data.pick == '';
+          && signupFields(request.resource.data) && request.resource.data.pick == ''
+          && stillOpen(request.resource.data) && fairAt(request.resource.data);
         allow update: if signupFields(request.resource.data) && (
           (isMember() && resource.data.uid == request.auth.uid && request.resource.data.uid == request.auth.uid
-            && request.resource.data.pick in [resource.data.pick, ''])
+            && request.resource.data.pick in [resource.data.pick, '']
+            && stillOpen(request.resource.data) && fairAt(request.resource.data))
           // officers only change the pick
           || (isOfficer() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pick'])));
         allow delete: if (signedIn() && resource.data.uid == request.auth.uid) || isOfficer();
+      }
+
+      // Absences: the days you're away, so you show as Absent on those events. Document id: your uid.
+      match /away/{u} {
+        allow read: if isMember();
+        allow create, update: if isMember() && u == request.auth.uid
+          && request.resource.data.keys().hasOnly(['uid', 'name', 'list', 'at'])
+          && request.resource.data.uid == u && validName(request.resource.data.name, 40)
+          && request.resource.data.list is list && request.resource.data.list.size() <= 20;
+        allow delete: if (signedIn() && u == request.auth.uid) || isOfficer();
       }
     }
   }

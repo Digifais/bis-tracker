@@ -16,8 +16,13 @@
     meeting: { name: 'Guild meeting', color: '#3fdc5a' },
     other: { name: 'Other', color: '#a89f8c' },
   };
-  const SU_STATUS = { yes: 'Coming', late: 'Late', maybe: 'Maybe', no: "Can't come" };
-  const ROLE_NAME = { tank: 'Tanks', healer: 'Healers', dps: 'Damage' };
+  const SU_STATUS = { yes: 'Coming', late: 'Late', maybe: 'Tentative', bench: 'Bench', no: 'Absent' };
+  const SU_IN = ['yes', 'late']; // these take a spot in the raid
+  const MELEE = new Set(['warrior-arms', 'warrior-fury', 'paladin-retribution', 'rogue-assassination', 'rogue-combat', 'rogue-subtlety', 'shaman-enhancement', 'druid-feral']);
+  const CLOSE_OPTS = [0, 1, 2, 4, 12, 24, 48]; // sign-ups close this many hours before the start
+  const closeLabel = h => (!h ? 'at the start' : h < 24 ? `${h} hour${h > 1 ? 's' : ''} before` : `${h / 24} day${h > 24 ? 's' : ''} before`);
+  const YMD = /^\d{4}-\d{2}-\d{2}$/;
+  const upFirst = t => t.charAt(0).toUpperCase() + t.slice(1);
   const fmtDay = ms => new Date(ms).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
   const fmtTime = ms => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
   const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -1363,7 +1368,7 @@
     <section class="parchment">
       <h2>Guild Raid</h2>
       <div class="countdown ${c ? (c.live ? 'live' : '') : 'none'}" id="bigCountdown">${c ? esc(c.text) : guildPending() ? '…' : 'No raid planned'}</div>
-      <div class="when">${guildPending() ? 'Loading your guild…' : e ? `${esc(e.title)} · ${esc(fmtDay(e.start))} ${esc(fmtTime(e.start))}${e.signup ? ` · ${mine ? `you: ${esc(myLabel(mine))}` : 'not signed up yet'}` : ''} · <button class="linkbtn" data-act="raidopen">See the event</button>`
+      <div class="when">${guildPending() ? 'Loading your guild…' : e ? `${esc(e.title)} · ${esc(fmtDay(e.start))} ${esc(fmtTime(e.start))}${e.signup ? ` · ${(st => (st ? `you: ${esc(st.label)}` : suOpen(e) ? 'not signed up yet' : 'sign-ups closed'))(myState(e))}` : ''} · <button class="linkbtn" data-act="raidopen">See the event</button>`
         : G.approved ? 'Your officers plan raids on the guild calendar. <button class="linkbtn" data-act="raidopen">Open the calendar</button>'
         : 'Join a guild to see your next raid here.'}</div>
       <div class="ready-row">
@@ -1563,7 +1568,7 @@
       </div>
       <h2 class="lgroup"><span>For your guild</span></h2>
       <div class="lpoints">
-        ${point('inv_letter_15', 'Raid calendar', 'Officers plan raids and other events, also weekly. Sign up with a character and spec; officers confirm or bench.')}
+        ${point('inv_letter_15', 'Raid calendar', 'Officers plan raids and other events. Sign up in one click with any character and spec, see the raid by class, and mark when you&#39;re away.')}
         ${point('inv_box_01', 'Who needs what', 'Per dungeon and boss: everyone&#39;s upgrades and wishlists, so loot goes where it helps most.')}
         ${point('inv_banner_02', 'Roster', 'Everyone&#39;s characters and how close each one is to BiS.')}
       </div>
@@ -1622,7 +1627,7 @@
   }
 
   /* ================= guild ================= */
-  const G = { gid: null, guild: null, me: null, members: [], cards: [], events: [], signups: [], invite: null, approved: false, officer: false, removed: false, loading: false, publishSoon: false, wait: new Set() };
+  const G = { gid: null, guild: null, me: null, members: [], cards: [], events: [], signups: [], away: {}, invite: null, approved: false, officer: false, removed: false, loading: false, publishSoon: false, wait: new Set() };
   // Still finding out who you are or what your guild has: show "Loading…" rather than a signed-out or empty screen for a moment.
   const guildPending = () => cloudReady && (cloud.loading || G.loading || (!!cloud.user && cloud.siteGid === undefined) || (!!G.gid && !G.me && !G.removed) || G.wait.size > 0);
   const LOADING_GUILD = '<section class="frame"><div class="frame-title">Guild</div><p>Loading your guild…</p></section>';
@@ -1789,24 +1794,85 @@
     const ok = new Set(G.members.filter(m => approvedStatus(m.status)).map(m => m.uid));
     return G.signups.filter(x => x.eid === eid && ok.has(x.uid));
   }
-  // Events in the next two weeks that ask for sign-ups and that you haven't answered.
+  const closesAt = e => e.start - (Number(e.close) || 0) * 36e5;
+  const suOpen = e => Date.now() < closesAt(e);
+  const evDay = e => ymd(new Date(e.start));
+  // Absences: days someone is away, as { from, to, note } with YYYY-MM-DD dates
+  function cleanAway(d) {
+    const list = (d && Array.isArray(d.list) ? d.list : []).filter(r => r && YMD.test(r.from) && YMD.test(r.to) && r.from <= r.to)
+      .map(r => ({ from: r.from, to: r.to, note: typeof r.note === 'string' ? r.note.slice(0, 60) : '' }));
+    return { name: d && typeof d.name === 'string' ? d.name : '', list };
+  }
+  const awayList = u => (G.away[u] || {}).list || [];
+  const awayOf = (u, day) => awayList(u).find(r => r.from <= day && day <= r.to) || null;
+  const ymdDate = k => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
+  const fmtYmd = k => ymdDate(k).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  function fmtRange(r) {
+    if (r.from === r.to) return fmtYmd(r.from);
+    const a = ymdDate(r.from), b = ymdDate(r.to);
+    return a.getMonth() === b.getMonth() && a.getFullYear() === b.getFullYear() ? `${a.getDate()}–${fmtYmd(r.to)}` : `${fmtYmd(r.from)} – ${fmtYmd(r.to)}`;
+  }
+  // An event's line-up. Spots fill in sign-up order: the officers' confirmed picks first, then everyone coming until the
+  // tank, healer or group size limit is reached. Later sign-ups wait on the bench and move up when someone drops out.
+  function lineup(e) {
+    const all = signupsOf(e.id).sort((a, b) => (a.at || 0) - (b.at || 0));
+    const order = new Map(all.filter(x => x.status !== 'no').map((x, i) => [x.uid, i + 1]));
+    const size = e.size || Infinity;
+    const cap = { tank: e.tanks || Infinity, healer: e.healers || Infinity, dps: e.size ? Math.max(0, e.size - (e.tanks || 0) - (e.healers || 0)) : Infinity };
+    const n = { tank: 0, healer: 0, dps: 0 };
+    const raid = [], bench = [], tent = [], absent = [], none = [];
+    const take = x => { raid.push(x); n[x.role] = (n[x.role] || 0) + 1; };
+    const wants = all.filter(x => x.pick !== 'bench' && (SU_IN.includes(x.status) || (x.status === 'bench' && x.pick === 'confirmed')));
+    wants.filter(x => x.pick === 'confirmed').forEach(take);
+    for (const x of wants) {
+      if (x.pick === 'confirmed') continue;
+      if ((n[x.role] || 0) < (cap[x.role] || Infinity) && raid.length < size) take(x); else bench.push({ x, why: 'full' });
+    }
+    const day = evDay(e);
+    for (const x of all) {
+      if (x.status === 'no') absent.push({ x, away: awayOf(x.uid, day) });
+      else if (x.status === 'maybe') tent.push(x);
+      else if (!raid.includes(x) && !bench.some(b => b.x === x)) bench.push({ x, why: x.pick === 'bench' ? 'officer' : 'self' });
+    }
+    const num = x => order.get(x.uid) || 0;
+    raid.sort((a, b) => num(a) - num(b));
+    bench.sort((a, b) => (a.why !== 'full') - (b.why !== 'full') || num(a.x) - num(b.x)); // next in line first
+    const answered = new Set(all.map(x => x.uid));
+    for (const m of G.members) {
+      if (!approvedStatus(m.status) || answered.has(m.uid)) continue;
+      const a = awayOf(m.uid, day);
+      if (a) absent.push({ m, away: a }); else none.push(m.name);
+    }
+    none.sort((a, b) => a.localeCompare(b));
+    return { raid, bench, tent, absent, none, order, n };
+  }
+  // Your answer as one word: Coming, Late, Tentative, Bench (also when the raid is full), Absent, Away. null: not answered.
+  function myState(e) {
+    const m = mySignup(e.id);
+    if (!m) return awayOf(uid(), evDay(e)) ? { k: 'no', label: 'Away' } : null;
+    if (m.status === 'no' || m.status === 'maybe') return { k: m.status, label: SU_STATUS[m.status] };
+    if (!lineup(e).raid.includes(m)) return { k: 'bench', label: 'Bench' };
+    return { k: m.status, label: SU_STATUS[m.status] };
+  }
+  // Events in the next two weeks that ask for sign-ups, are still open, and that you haven't answered (or are away for).
   function unansweredEvents() {
     if (!G.approved) return [];
     const now = Date.now(), soon = now + 14 * 864e5;
-    return G.events.filter(e => e.signup && e.start > now && e.start < soon && !mySignup(e.id));
+    return G.events.filter(e => e.signup && e.start > now && e.start < soon && suOpen(e) && !mySignup(e.id) && !awayOf(uid(), evDay(e)));
   }
-  const myLabel = m => (m.pick === 'bench' && m.status !== 'no' ? 'Bench' : SU_STATUS[m.status]);
   const evStyle = e => `--ev:${(EV_TYPES[e.type] || EV_TYPES.other).color}`;
   const evType = e => (EV_TYPES[e.type] || EV_TYPES.other).name;
   function myMark(e) {
     if (!e.signup || evEnd(e) < Date.now()) return '';
-    const m = mySignup(e.id);
-    if (!m) return '<span class="me st-none" title="Not answered yet">•</span>';
-    return `<span class="me st-${m.status}" title="You: ${esc(SU_STATUS[m.status])}">${{ yes: '✓', late: '✓', maybe: '?', no: '✗' }[m.status]}</span>`;
+    const st = myState(e);
+    if (!st) return suOpen(e) ? '<span class="me st-none" title="Not answered yet">•</span>' : '';
+    return `<span class="me st-${st.k}" title="You: ${esc(st.label)}">${{ yes: '✓', late: '✓', maybe: '?', bench: '–', no: '✗' }[st.k]}</span>`;
   }
 
   function renderCalendar() {
     const now = new Date();
+    const open = UI.ev && G.events.find(e => e.id === UI.ev);
+    if (open && !(UI.edit && G.officer)) return `<div class="evpage">${renderEvent(open)}</div>`;
     const cal = UI.cal || monthOf(now.getTime());
     const first = new Date(cal.y, cal.m, 1);
     const lead = (first.getDay() + 6) % 7; // weeks start on Monday
@@ -1827,7 +1893,6 @@
         ${(byDay.get(k) || []).map(e => `<button class="evchip ${UI.ev === e.id ? 'sel' : ''} ${evEnd(e) < Date.now() ? 'done' : ''}" style="${evStyle(e)}" data-act="evopen" data-id="${esc(e.id)}" title="${esc(fmtTime(e.start))} ${esc(e.title)} (${esc(evType(e))})"><time>${esc(fmtTime(e.start))}</time> <span>${esc(e.title)}</span>${myMark(e)}</button>`).join('')}
       </div>`;
     }
-    const open = UI.ev && G.events.find(e => e.id === UI.ev);
     const isNow = cal.y === now.getFullYear() && cal.m === now.getMonth();
     const month = first.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
     // The month picker: a year you page through and its twelve months, each with how many events it has
@@ -1876,7 +1941,7 @@
         <div class="calgrid">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => `<div class="cdow">${d}</div>`).join('')}${cells}</div>
         <div class="calkey">${Object.values(EV_TYPES).map(t => `<span style="--ev:${t.color}">${esc(t.name)}</span>`).join('')}</div>
       </section>
-      <div class="calside">${UI.edit && G.officer ? renderEventForm() : open ? renderEvent(open) : renderUpcoming()}</div>
+      <div class="calside">${UI.edit && G.officer ? renderEventForm() : renderUpcoming() + renderAway()}</div>
     </div>`;
   }
 
@@ -1885,63 +1950,103 @@
     return `<section class="frame">
       <div class="frame-title">Coming up<small>${up.length ? 'Open an event to see who comes or to sign up' : 'Nothing planned yet'}</small></div>
       ${up.length ? up.map(e => {
-        const m = e.signup ? mySignup(e.id) : null;
+        const st = e.signup ? myState(e) : null, op = suOpen(e);
         const d = new Date(e.start);
         return `<button class="evrow" style="${evStyle(e)}" data-act="evopen" data-id="${esc(e.id)}">
           <span class="evdate"><b>${d.getDate()}</b><small>${esc(d.toLocaleDateString('en-GB', { month: 'short' }))}</small></span>
           <span class="evmain"><b>${esc(e.title)}</b><small>${esc(evType(e))} · ${esc(d.toLocaleDateString('en-GB', { weekday: 'short' }))} ${esc(fmtTime(e.start))}${e.start <= Date.now() ? ' · now' : ''}</small></span>
-          ${e.signup ? `<span class="sustat st-${m ? (myLabel(m) === 'Bench' ? 'bench' : m.status) : 'none'}">${m ? esc(myLabel(m)) : 'Sign up'}</span>` : '<span></span>'}
+          ${e.signup ? `<span class="sustat st-${st ? st.k : op ? 'none' : 'closed'}">${st ? esc(st.label) : op ? 'Sign up' : 'Closed'}</span>` : '<span></span>'}
         </button>`;
       }).join('') : `<p class="empty-note">${G.officer ? 'Click ＋ on a day, or New event, to plan a raid or anything else.' : 'Your guild leader and officers add raids and other events here.'}</p>`}
     </section>`;
   }
 
   function renderEvent(e) {
-    const all = signupsOf(e.id);
-    const mine = all.find(x => x.uid === uid());
-    const started = e.start <= Date.now();
-    // In the raid: coming (or late) and not benched. Benched people get their own list and don't fill the slots.
-    const inRaid = all.filter(x => (x.status === 'yes' || x.status === 'late') && x.pick !== 'bench');
-    const bench = all.filter(x => x.pick === 'bench' && x.status !== 'no');
-    const need = { tank: e.tanks, healer: e.healers, dps: 0 };
-    const row = x => `<div class="surow">
-        <img src="${ICON(specIcon(x.cls, x.spec), 'small')}" alt="">
-        <b style="color:${classColor(x.cls)}">${esc(x.char)}</b>${x.name !== x.char ? ` <small class="muted">${esc(x.name)}</small>` : ''}
-        ${x.status === 'late' ? '<span class="chip">Late</span>' : ''}${x.pick ? `<span class="chip ${x.pick}">${x.pick === 'confirmed' ? 'Confirmed' : 'Bench'}</span>` : ''}
-        ${G.officer && x.status !== 'no' ? `<select class="supick" data-supick="${esc(x.eid)}_${esc(x.uid)}" aria-label="Confirm or bench ${esc(x.char)}">
-          ${[['', '—'], ['confirmed', 'Confirmed'], ['bench', 'Bench']].map(([v, l]) => `<option value="${v}" ${x.pick === v ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}
+    const lu = lineup(e);
+    const mine = mySignup(e.id);
+    const open = suOpen(e), closes = closesAt(e);
+    const icon = x => `<img src="${ICON(specIcon(x.cls, x.spec), 'small')}" alt="" title="${esc(specLabel(x.cls, x.spec))}">`;
+    const pickSel = x => (G.officer && x.status !== 'no' && x.status !== 'maybe' ? `<select class="supick" data-supick="${esc(x.eid)}_${esc(x.uid)}" aria-label="Confirm or bench ${esc(x.char)}">
+        ${[['', '—'], ['confirmed', 'Confirmed'], ['bench', 'Bench']].map(([v, l]) => `<option value="${v}" ${x.pick === v ? 'selected' : ''}>${l}</option>`).join('')}</select>` : '');
+    // compact (in the class columns): the player's name only shows when you point at the character
+    const row = (x, tag = '', compact = false) => `<div class="surow${x.uid === uid() ? ' mine' : ''}">
+        <span class="sunum">${lu.order.get(x.uid) || ''}</span>${icon(x)}
+        <b style="color:${classColor(x.cls)}"${compact && x.name !== x.char ? ` title="${esc(x.name)}"` : ''}>${esc(x.char)}</b>${x.name !== x.char && !compact ? ` <small class="muted">${esc(x.name)}</small>` : ''}
+        ${x.status === 'late' ? '<span class="chip">Late</span>' : ''}${x.pick === 'confirmed' ? '<span class="chip confirmed">Confirmed</span>' : ''}${tag}
+        ${pickSel(x)}
         ${x.note ? `<small class="sunote">${esc(x.note)}</small>` : ''}
       </div>`;
-    const group = (title, list) => (list.length ? `<h3 class="sub-h">${title} <small>${list.length}</small></h3><div class="sulist">${list.map(row).join('')}</div>` : '');
-    const noAnswer = G.members.filter(m => approvedStatus(m.status) && !all.some(x => x.uid === m.uid)).map(m => m.name).sort((a, b) => a.localeCompare(b));
-    // which of your characters (and off specs) can sign up
+    const why = { full: 'raid full', self: 'chose bench', officer: "officers' pick" };
+    const awayTag = a => `<small class="why">away until ${esc(fmtYmd(a.to))}</small>`;
+    const absentRow = a => (a.x ? row(a.x, a.away ? awayTag(a.away) : '')
+      : `<div class="surow"><span class="sunum"></span><b>${esc(a.m.name)}</b>${awayTag(a.away)}${a.away.note ? `<small class="sunote">${esc(a.away.note)}</small>` : ''}</div>`);
+    const group = (title, list, fn) => (list.length ? `<div class="sugroup"><h3 class="sub-h">${title} <small>${list.length}</small></h3><div class="sulist">${list.map(fn).join('')}</div></div>` : '');
+    const pill = (label, n, cap) => `<span class="${cap && n >= cap ? 'ok' : ''}">${label} ${n}${cap ? `/${cap}` : ''}</span>`;
+    const melee = lu.raid.filter(x => x.role === 'dps' && MELEE.has(`${x.cls}-${x.spec}`)).length;
+    const cols = Object.keys(CLASSES).map(k => [k, lu.raid.filter(x => x.cls === k)]).filter(([, l]) => l.length);
+    // your sign-up: one click on the character (and spec) you bring
     const opts = Object.values(L.chars).flatMap(c => [[c, false]].concat(c.spec2 ? [[c, true]] : []));
-    const cur = mine ? `${mine.charId}|${mine.spec === (L.chars[mine.charId] || {}).spec2 ? 1 : 0}` : `${rawC().id}|${offOn(rawC()) ? 1 : 0}`;
+    const cur = mine && L.chars[mine.charId] ? `${mine.charId}|${mine.spec === L.chars[mine.charId].spec2 ? 1 : 0}` : `${rawC().id}|${offOn(rawC()) ? 1 : 0}`;
+    const st = myState(e), num = mine && lu.order.get(uid());
+    const youNote = !mine ? '' : st.k === 'bench' && SU_IN.includes(mine.status) && mine.pick !== 'bench' ? ' · the raid is full: you move up when someone drops out'
+      : mine.pick === 'bench' ? ' · benched by an officer' : mine.pick === 'confirmed' ? ' · confirmed by an officer' : '';
+    const form = !open ? '' : `
+      <form class="suform" data-form="signup" data-keep="su:${esc(e.id)}" data-eid="${esc(e.id)}" data-cur="${esc(cur)}">
+        <div class="suhead">${mine ? `You: <b>${esc(st.label)}</b>${mine.status !== 'no' ? ` as ${esc(mine.char)} · ${esc(specLabel(mine.cls, mine.spec))}${num ? ` · #${num}` : ''}` : ''}${youNote}` : '<b>Sign up:</b> click the character you bring'}</div>
+        <div class="suchars">${opts.map(([c, off]) => {
+          const v = `${c.id}|${off ? 1 : 0}`, sp = off ? c.spec2 : c.spec, on = !!mine && mine.status !== 'no' && v === cur;
+          return `<button type="button" class="suchar ${on ? 'on' : ''}" data-act="suchar" data-who="${esc(v)}" style="--cc:${classColor(c.cls)}" aria-pressed="${on}"><img src="${ICON(specIcon(c.cls, sp), 'small')}" alt=""><b>${esc(c.name)}</b><small>${esc(specLabel(c.cls, sp))}</small></button>`;
+        }).join('')}</div>
+        <div class="subtns">${['late', 'maybe', 'bench', 'no'].map(k => { const on = !!mine && mine.status === k; return `<button type="button" class="btn sm ${on ? 'on' : 'dark'}" data-act="sustatus" data-st="${k}" aria-pressed="${on}">${SU_STATUS[k]}</button>`; }).join('')}</div>
+        <div class="sunoterow"><input type="text" name="note" maxlength="80" aria-label="Note" placeholder="Note, optional: e.g. 15 minutes late" value="${esc(mine ? mine.note : '')}">${mine ? '<button class="btn sm dark" type="submit">Save note</button>' : ''}</div>
+      </form>`;
     const signupBlock = `
       <div class="evcounts">
-        ${['tank', 'healer', 'dps'].map(r => { const n = inRaid.filter(x => x.role === r).length; return `<span class="${need[r] && n >= need[r] ? 'ok' : ''}">${ROLE_NAME[r]} ${n}${need[r] ? `/${need[r]}` : ''}</span>`; }).join('')}
-        <span class="${e.size && inRaid.length >= e.size ? 'ok' : ''}">${e.type === 'raid' ? 'In the raid' : 'Coming'} ${inRaid.length}${e.size ? `/${e.size}` : ''}</span>
-        ${inRaid.some(x => x.pick === 'confirmed') ? `<span>Confirmed ${inRaid.filter(x => x.pick === 'confirmed').length}</span>` : ''}
-        ${bench.length ? `<span>Bench ${bench.length}</span>` : ''}
+        ${pill('Tanks', lu.n.tank, e.tanks)}${pill('Healers', lu.n.healer, e.healers)}${pill('Melee', melee)}${pill('Ranged', lu.n.dps - melee)}
+        ${pill(e.type === 'raid' ? 'In the raid' : 'Coming', lu.raid.length, e.size)}
+        ${lu.bench.length ? `<span>Bench ${lu.bench.length}</span>` : ''}${lu.tent.length ? `<span>Tentative ${lu.tent.length}</span>` : ''}${lu.absent.length ? `<span>Absent ${lu.absent.length}</span>` : ''}
       </div>
-      ${started ? '<p class="fineprint">This event has started, so sign-ups are closed.</p>' : `
-      <form class="suform" data-form="signup" data-keep="su:${esc(e.id)}" data-eid="${esc(e.id)}">
-        <div class="suhead">${mine ? `You: <b>${esc(SU_STATUS[mine.status])}</b> as ${esc(mine.char)}${mine.pick ? ` · ${mine.pick === 'confirmed' ? 'confirmed by an officer' : 'on the bench'}` : ''}` : '<b>Are you coming?</b>'}</div>
-        <label>Character<select name="who">${opts.map(([c, off]) => { const v = `${c.id}|${off ? 1 : 0}`; const sp = off ? c.spec2 : c.spec; return `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(c.name)} · ${esc(specLabel(c.cls, sp))} ${esc((CLASSES[c.cls] || {}).name || '')}${off ? ' (off spec)' : ''}</option>`; }).join('')}</select></label>
-        <label>Note<input type="text" name="note" maxlength="80" placeholder="Optional, e.g. 15 minutes late" value="${esc(mine ? mine.note : '')}"></label>
-        <div class="subtns">${Object.entries(SU_STATUS).map(([k, l]) => `<button class="btn sm ${mine && mine.status === k ? 'on' : 'dark'}" type="submit" name="status" value="${k}">${l}</button>`).join('')}</div>
-      </form>`}
-      ${['tank', 'healer', 'dps'].map(r => group(ROLE_NAME[r], inRaid.filter(x => x.role === r))).join('')}
-      ${group('Bench', bench)}
-      ${group('Maybe', all.filter(x => x.status === 'maybe' && x.pick !== 'bench'))}
-      ${group("Can't come", all.filter(x => x.status === 'no'))}
-      ${noAnswer.length && !started ? `<h3 class="sub-h">No answer yet <small>${noAnswer.length}</small></h3><p class="noans">${noAnswer.map(esc).join(', ')}</p>` : ''}`;
+      <p class="suclose">${open ? `Sign-ups close <b>${esc(fmtDay(closes))} ${esc(fmtTime(closes))}</b> (${esc(closeLabel(Number(e.close) || 0))}).`
+        : `Sign-ups closed ${esc(fmtDay(closes))} ${esc(fmtTime(closes))}.${G.officer ? ' Officers can still confirm and bench.' : ''}`}</p>
+      ${form}
+      ${cols.length ? `<div class="clscols">${cols.map(([k, l]) => `<div class="clscol" style="--cc:${classColor(k)}">
+          <div class="clshead"><img src="${ICON('classicon_' + k, 'small')}" alt=""><b>${esc(CLASSES[k].name)}</b><small>${l.length}</small></div>
+          ${l.map(x => row(x, '', true)).join('')}</div>`).join('')}</div>` : `<p class="fineprint">Nobody ${open ? 'has signed up yet' : 'signed up'}.</p>`}
+      <div class="suextra">
+        ${group('Bench', lu.bench, b => row(b.x, `<small class="why">${why[b.why]}</small>`))}
+        ${group('Tentative', lu.tent, x => row(x))}
+        ${group('Absent', lu.absent, absentRow)}
+        ${lu.none.length && open ? `<div class="sugroup"><h3 class="sub-h">No answer yet <small>${lu.none.length}</small></h3><p class="noans">${lu.none.map(esc).join(', ')}</p></div>` : ''}
+      </div>`;
     return `<section class="frame evd" style="${evStyle(e)}">
       <div class="frame-title">${esc(e.title)}<small>${esc(evType(e))} · ${esc(fmtDay(e.start))} · ${esc(fmtTime(e.start))}–${esc(fmtTime(evEnd(e)))}</small></div>
-      <div class="row evtools"><button class="btn dark sm" data-act="evclose">← Coming up</button>
+      <div class="row evtools"><button class="btn dark sm" data-act="evclose">← Calendar</button>
         ${G.officer ? `<span class="spacer"></span><button class="btn dark sm" data-act="evedit" data-id="${esc(e.id)}">Edit</button><button class="btn dark sm" data-act="evdelete" data-id="${esc(e.id)}">Cancel event</button>` : ''}</div>
       ${e.notes ? `<p class="evnotes">${esc(e.notes)}</p>` : ''}
       ${e.signup ? signupBlock : '<p class="fineprint">No sign-ups for this event.</p>'}
+    </section>`;
+  }
+
+  // Who's away in the next 30 days, and your own absences
+  function renderAway() {
+    if (!G.approved || !G.me) return '';
+    const today = ymd(new Date()), until = ymd(new Date(Date.now() + 30 * 864e5));
+    const mine = awayList(uid()).filter(r => r.to >= today);
+    const others = G.members.filter(m => approvedStatus(m.status) && m.uid !== uid())
+      .flatMap(m => awayList(m.uid).filter(r => r.to >= today && r.from <= until).map(r => ({ m, r })))
+      .sort((a, b) => a.r.from.localeCompare(b.r.from) || a.m.name.localeCompare(b.m.name));
+    const line = (name, r, del) => `<div class="awrow">${name ? `<b>${esc(name)}</b>` : ''}<span>${esc(fmtRange(r))}${r.from <= today ? ' · now' : ''}</span>${r.note ? `<small>${esc(r.note)}</small>` : ''}${del ? `<button type="button" class="linkbtn" data-act="awaydel" data-from="${r.from}" data-to="${r.to}" aria-label="Remove away ${esc(fmtRange(r))}">Remove</button>` : ''}</div>`;
+    return `<section class="frame awayf">
+      <div class="frame-title">Away<small>You show as Absent on events while you're away</small></div>
+      ${others.length ? `<div class="awlist">${others.map(({ m, r }) => line(m.name, r, false)).join('')}</div>` : '<p class="fineprint">Nobody else is away in the next 30 days.</p>'}
+      <h3 class="sub-h">You</h3>
+      ${mine.length ? `<div class="awlist">${mine.map(r => line('', r, true)).join('')}</div>` : ''}
+      <form class="awform" data-form="away" data-keep="away">
+        <label>From<input type="date" name="from" required min="${today}" value="${today}"></label>
+        <label>Until<input type="date" name="to" required min="${today}"></label>
+        <label class="full">Note<input type="text" name="note" maxlength="60" placeholder="Optional, e.g. on holiday"></label>
+        <div class="full"><button class="btn sm" type="submit">Add</button></div>
+      </form>
     </section>`;
   }
 
@@ -1967,7 +2072,7 @@
     const ed = UI.edit;
     const e = ed.id ? G.events.find(x => x.id === ed.id) : null;
     const v = e ? { ...e, date: ymd(new Date(e.start)), time: fmtTime(e.start) }
-      : { type: 'raid', title: '', date: ed.date, time: '20:00', dur: 180, notes: '', signup: true, size: 0, tanks: 0, healers: 0 };
+      : { type: 'raid', title: '', date: ed.date, time: '20:00', dur: 180, notes: '', signup: true, size: 0, tanks: 0, healers: 0, close: 0 };
     const durs = [60, 90, 120, 150, 180, 210, 240, 300, 360];
     if (!durs.includes(v.dur)) durs.push(v.dur);
     const sizes = [0, 5, 10, 20, 25, 40];
@@ -1985,9 +2090,10 @@
         <label class="full">Notes<textarea name="notes" maxlength="1000" placeholder="Optional: where to meet, what to bring, loot rules…">${esc(v.notes)}</textarea></label>
         <label class="full tickrow"><input type="checkbox" name="signup" ${v.signup ? 'checked' : ''}> Members sign up for this event</label>
         <label>Group size<select name="size">${sizes.map(n => `<option value="${n}" ${v.size === n ? 'selected' : ''}>${n ? `${n} players` : 'No limit'}</option>`).join('')}</select></label>
-        <span></span>
-        <label>Tanks needed<input type="number" name="tanks" min="0" max="20" value="${Number(v.tanks) || 0}"></label>
-        <label>Healers needed<input type="number" name="healers" min="0" max="20" value="${Number(v.healers) || 0}"></label>
+        <label>Sign-ups close<select name="close">${CLOSE_OPTS.map(h => `<option value="${h}" ${(Number(v.close) || 0) === h ? 'selected' : ''}>${esc(upFirst(closeLabel(h)))}</option>`).join('')}</select></label>
+        <label>Tank spots<input type="number" name="tanks" min="0" max="20" value="${Number(v.tanks) || 0}"></label>
+        <label>Healer spots<input type="number" name="healers" min="0" max="20" value="${Number(v.healers) || 0}"></label>
+        <p class="full fineprint">0 means no limit. When the tank or healer spots or the group are full, later sign-ups wait on the bench and move up when someone drops out. Officers can still confirm anyone.</p>
         <div class="full"><button class="btn" type="submit">${e ? 'Save' : 'Add to calendar'}</button><button class="btn dark" type="button" data-act="evcancel">Cancel</button></div>
       </form>
     </section>`;
@@ -2474,6 +2580,9 @@
     },
     evopen(b) { UI.ev = b.dataset.id; UI.edit = null; render(); showCalSide(); },
     evclose() { UI.ev = null; render(); },
+    suchar(b) { saveSignup(b.closest('form'), b.dataset.who, null); },
+    sustatus(b) { const f = b.closest('form'); saveSignup(f, f && f.dataset.cur, b.dataset.st); },
+    awaydel(b) { removeAway(b.dataset.from, b.dataset.to); },
     evnew(b) {
       if (!G.officer) return;
       UI.edit = { id: null, date: b.dataset.date || ymd(new Date()), n: ++editSeq };
@@ -2640,6 +2749,7 @@
         title, type: EV_TYPES[data.type] ? data.type : 'other', dur: clampInt(data.dur, 15, 1440) || 180,
         notes: String(data.notes || '').trim().slice(0, 1000), signup: !!data.signup,
         size: clampInt(data.size, 0, 100), tanks: clampInt(data.tanks, 0, 20), healers: clampInt(data.healers, 0, 20),
+        close: CLOSE_OPTS.includes(Number(data.close)) ? Number(data.close) : 0,
         by: (old && old.by) || uid(), at: Date.now(),
       };
       const times = id ? 1 : clampInt(data.repeat, 1, 12) || 1;
@@ -2655,27 +2765,8 @@
       });
       return;
     }
-    if (kind === 'signup') {
-      const ev = G.events.find(x => x.id === f.dataset.eid);
-      const status = e.submitter && e.submitter.value;
-      const [charId, off] = String(data.who || '').split('|');
-      const c = L.chars[charId];
-      if (!ev || !c || !SU_STATUS[status] || !G.approved || !G.me) return;
-      const spec = off === '1' && c.spec2 ? c.spec2 : c.spec;
-      const was = mySignup(ev.id);
-      const doc = {
-        eid: ev.id, uid: uid(), name: G.me.name, charId, char: c.name, cls: c.cls, spec, role: (SPECS[`${c.cls}-${spec}`] || {}).role || 'dps',
-        status, note: String(data.note || '').trim().slice(0, 80),
-        // an officer's confirm or bench stays, unless you can't come or switch character
-        pick: was && was.pick && status !== 'no' && was.charId === charId && was.spec === spec ? was.pick : '',
-        at: Date.now(),
-      };
-      guildOp(async () => {
-        await fb.fsM.setDoc(ref('guilds', G.gid, 'signups', `${ev.id}_${uid()}`), doc);
-        toast(`${esc(ev.title)}: ${esc(SU_STATUS[status])}`);
-      });
-      return;
-    }
+    if (kind === 'signup') { saveSignup(f, f.dataset.cur, 'keep'); return; }
+    if (kind === 'away') { f.reset(); saveAway(data); return; }
     if (kind === 'bnetchar') {
       const x = (bnetList() || [])[Number(data.i)];
       if (!x || !SPECS[`${x.cls}-${data.spec}`]) return;
@@ -3275,7 +3366,7 @@
   function setGuild(gid) {
     if (gid === G.gid && (gid || !G.removed)) return;
     stopAll(gsubs); stopAll(gApprovedSubs);
-    Object.assign(G, { gid, guild: null, me: null, meKnown: false, members: [], cards: [], events: [], signups: [], invite: null, approved: false, officer: false, removed: false, publishSoon: false, wait: new Set() });
+    Object.assign(G, { gid, guild: null, me: null, meKnown: false, members: [], cards: [], events: [], signups: [], away: {}, invite: null, approved: false, officer: false, removed: false, publishSoon: false, wait: new Set() });
     if (!gid || !fb || !cloud.user) return;
     G.wait.add('guild');
     gsubs.push(fb.fsM.onSnapshot(ref('guilds', gid), s => { G.wait.delete('guild'); G.guild = s.exists() ? s.data() : null; render(); }, () => { G.wait.delete('guild'); render(); }));
@@ -3290,7 +3381,7 @@
       stopAll(gApprovedSubs);
       // in the guild in the game: about to join by yourself, so not "removed"
       const joining = !!rankStatus() && G.gid === cloud.siteGid;
-      Object.assign(G, { me: null, members: [], cards: [], events: [], signups: [], invite: null, approved: false, officer: false, removed: !joining, publishSoon: false, wait: new Set() });
+      Object.assign(G, { me: null, members: [], cards: [], events: [], signups: [], away: {}, invite: null, approved: false, officer: false, removed: !joining, publishSoon: false, wait: new Set() });
       autoJoin();
       render();
       return;
@@ -3304,7 +3395,7 @@
     // was refused while the old status no longer matched the sign-in's rank
     if (G.approved !== wasApproved || G.officer !== wasOfficer || (G.officer && G.me.status !== wasStatus)) {
       stopAll(gApprovedSubs);
-      G.members = []; G.cards = []; G.events = []; G.signups = []; G.invite = null;
+      G.members = []; G.cards = []; G.events = []; G.signups = []; G.away = {}; G.invite = null;
       const LISTS = ['members', 'chars', 'events', 'signups'];
       LISTS.forEach(k => G.wait.delete(k));
       if (G.approved) {
@@ -3320,6 +3411,7 @@
         }, failed('chars')));
         gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'events'), s => { G.wait.delete('events'); G.events = s.docs.map(d => ({ ...d.data(), id: d.id })).filter(e => typeof e.start === 'number' && typeof e.dur === 'number'); render(); }, failed('events')));
         gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'signups'), s => { G.wait.delete('signups'); G.signups = s.docs.map(d => d.data()).filter(x => x && x.eid && x.uid); render(); }, failed('signups')));
+        gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'away'), s => { G.away = Object.fromEntries(s.docs.map(d => [d.id, cleanAway(d.data())])); render(); }, () => {}));
         if (G.officer) gApprovedSubs.push(fb.fsM.onSnapshot(ref('guilds', gid, 'secret', 'invite'), s => { G.invite = s.exists() ? s.data().code : null; render(); }, () => {}));
         if (!wasApproved) G.publishSoon = true;
       }
@@ -3419,13 +3511,68 @@
     history.replaceState(null, '', tabHash());
     toast('Request sent. An officer lets you in.');
   }
+  // Your sign-up. who: "charId|1" for the off spec. status null: coming (or still late); 'keep': only the note changes.
+  function saveSignup(f, who, status) {
+    const ev = f && G.events.find(x => x.id === f.dataset.eid);
+    const [charId, off] = String(who || '').split('|');
+    const c = L.chars[charId];
+    if (!ev || !c || !G.approved || !G.me) return;
+    if (!suOpen(ev)) { toast('Sign-ups for this event are closed.'); render(); return; }
+    const was = mySignup(ev.id);
+    const onlyNote = status === 'keep';
+    if (onlyNote) { if (!was) return; status = was.status; }
+    if (!status) status = was && SU_IN.includes(was.status) ? was.status : 'yes';
+    if (!SU_STATUS[status]) return;
+    const spec = off === '1' && c.spec2 ? c.spec2 : c.spec;
+    const note = String((f.elements.note || {}).value || '').trim().slice(0, 80);
+    if (was && was.status === status && was.charId === charId && was.spec === spec && was.note === note) return;
+    const sits = s => s !== 'no' && s !== 'maybe';
+    const doc = {
+      eid: ev.id, uid: uid(), name: G.me.name, charId, char: c.name, cls: c.cls, spec, role: (SPECS[`${c.cls}-${spec}`] || {}).role || 'dps',
+      status, note,
+      // an officer's confirm or bench stays while you come (or sit out) with the same character and spec
+      pick: was && was.pick && sits(was.status) && sits(status) && was.charId === charId && was.spec === spec ? was.pick : '',
+      // your place in line stays while you keep coming, also with another character; (re)joining puts you at the end
+      at: was && was.at && (was.status === status || (SU_IN.includes(was.status) && SU_IN.includes(status))) ? was.at : Date.now(),
+    };
+    guildOp(async () => {
+      await fb.fsM.setDoc(ref('guilds', G.gid, 'signups', `${ev.id}_${uid()}`), doc);
+      const st = myState(ev);
+      if (onlyNote) { toast(note ? 'Note saved' : 'Note removed'); return; }
+      toast(`${esc(ev.title)}: ${esc(st ? st.label : SU_STATUS[status])}${status === 'no' ? '' : ` as ${esc(c.name)}`}${st && st.k === 'bench' && SU_IN.includes(status) ? ' (the raid is full)' : ''}`);
+    });
+  }
+  // Away from a day until a day: you show as Absent on those events, also the ones you already answered.
+  function saveAway(data) {
+    if (!G.approved || !G.me) return;
+    const from = String(data.from || ''), to = String(data.to || ''), today = ymd(new Date());
+    if (!YMD.test(from) || !YMD.test(to) || to < from || to < today) { toast('Pick when you leave and when you are back, from today on.'); return; }
+    const note = String(data.note || '').trim().slice(0, 60);
+    const list = awayList(uid()).filter(r => r.to >= today).concat({ from, to, note }).sort((a, b) => a.from.localeCompare(b.from)).slice(-20);
+    guildOp(async () => {
+      await fb.fsM.setDoc(ref('guilds', G.gid, 'away', uid()), { uid: uid(), name: G.me.name, list, at: Date.now() });
+      for (const e of G.events.filter(x => x.signup && suOpen(x) && from <= evDay(x) && evDay(x) <= to)) {
+        const m = mySignup(e.id);
+        if (m && m.status !== 'no') await fb.fsM.setDoc(ref('guilds', G.gid, 'signups', `${e.id}_${uid()}`), { ...m, status: 'no', pick: '', note: m.note || note || 'Away' });
+      }
+      toast(`Away ${esc(fmtRange({ from, to }))}`);
+    });
+  }
+  function removeAway(from, to) {
+    const today = ymd(new Date());
+    const list = awayList(uid()).filter(r => r.to >= today && !(r.from === from && r.to === to));
+    guildOp(() => (list.length ? fb.fsM.setDoc(ref('guilds', G.gid, 'away', uid()), { uid: uid(), name: G.me.name, list, at: Date.now() })
+      : fb.fsM.deleteDoc(ref('guilds', G.gid, 'away', uid()))));
+  }
   async function blockMember(m) {
+    await fb.fsM.deleteDoc(ref('guilds', G.gid, 'away', m)).catch(() => {});
     for (const su of G.signups.filter(x => x.uid === m)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'signups', `${su.eid}_${m}`)).catch(() => {});
     for (const card of G.cards.filter(x => x.uid === m)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'chars', `${m}_${card.charId}`));
     await setMember(m, { status: 'blocked' });
   }
   const setMember = (m, data) => fb.fsM.setDoc(ref('guilds', G.gid, 'members', m), data, { merge: true });
   async function removeMember(m) {
+    await fb.fsM.deleteDoc(ref('guilds', G.gid, 'away', m)).catch(() => {});
     for (const su of G.signups.filter(x => x.uid === m)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'signups', `${su.eid}_${m}`)).catch(() => {});
     for (const card of G.cards.filter(x => x.uid === m)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'chars', `${m}_${card.charId}`));
     await fb.fsM.deleteDoc(ref('guilds', G.gid, 'members', m));
@@ -3436,6 +3583,7 @@
       await fb.fsM.deleteDoc(ref('guilds', gid, 'chars', `${uid()}_${c}`)).catch(() => {});
     }
     for (const su of G.signups.filter(x => x.uid === uid())) await fb.fsM.deleteDoc(ref('guilds', gid, 'signups', `${su.eid}_${su.uid}`)).catch(() => {});
+    if (G.away[uid()]) await fb.fsM.deleteDoc(ref('guilds', gid, 'away', uid())).catch(() => {});
     if (G.me) await fb.fsM.deleteDoc(ref('guilds', gid, 'members', uid()));
     if (hasAccess()) await setProfile({ guild: null }).catch(() => {});
   }
