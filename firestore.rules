@@ -194,6 +194,17 @@ service cloud.firestore {
         allow delete: if (signedIn() && resource.data.uid == request.auth.uid) || isOfficer();
       }
 
+      // Raid groups for an event, made by the officers. Document id: the event's id. groups: uid to group 1-8; pub: members see them.
+      match /comps/{eid} {
+        allow read: if isMember();
+        allow create, update: if isOfficer()
+          && request.resource.data.keys().hasOnly(['groups', 'pub', 'by', 'at'])
+          && request.resource.data.groups is map && request.resource.data.groups.size() <= 40
+          && request.resource.data.pub is bool
+          && exists(/databases/$(database)/documents/guilds/$(gid)/events/$(eid));
+        allow delete: if isOfficer();
+      }
+
       // Absences: the days you're away, so you show as Absent on those events. Document id: your uid.
       match /away/{u} {
         allow read: if isMember();
