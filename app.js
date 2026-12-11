@@ -670,10 +670,17 @@
   // Blizzard's fan site rules ask for their trademark and copyright notices on the site, and their API terms for Blizzard
   // to be named as the source of the character data (in the footer), without the site looking endorsed. The gear grades are Wowhead's
   // (ZAM Network, LLC owns Wowhead's content), so they are credited too.
-  const FAN_NOTE = '<br><span class="fan">Gear grades from the Wowhead guides © ZAM Network, LLC.<br>'
-    + 'Fan-made, not affiliated with or endorsed by Blizzard Entertainment or Wowhead.<br>'
-    + 'World of Warcraft, WoW, Battle.net and Blizzard Entertainment are trademarks or registered trademarks of Blizzard Entertainment, Inc. in the U.S. and/or other countries. '
-    + 'Item names and icons © Blizzard Entertainment, Inc.</span>';
+  const FAN_NOTE = '<p class="fan"><b>Fan-made, not affiliated with or endorsed by Blizzard Entertainment or Wowhead.</b><br>'
+    + 'Gear grades from the Wowhead guides © ZAM Network, LLC. Item names and icons © Blizzard Entertainment, Inc.<br>'
+    + 'World of Warcraft, WoW, Battle.net and Blizzard Entertainment are trademarks or registered trademarks of Blizzard Entertainment, Inc. in the U.S. and/or other countries.</p>';
+  // The footer: an ornament, where everything comes from (gear: the guide link), then the notices above
+  const FOOT_ORN = '<div class="footorn" aria-hidden="true"><i></i></div>';
+  const footer = gear => `<footer class="foot">${FOOT_ORN}<dl class="credits">
+      <div><dt>Character data</dt><dd>Blizzard Entertainment, through the Battle.net API</dd></div>
+      <div><dt>Gear lists</dt><dd>${gear}</dd></div>
+      <div><dt>Tooltips</dt><dd>Wowhead</dd></div>
+      <div><dt>Your data</dt><dd><a href="privacy.html">Privacy</a></dd></div>
+    </dl>${FAN_NOTE}</footer>`;
 
   // Main / off spec switch for dual-spec characters; a shortcut to add an off spec otherwise.
   function specSwitch() {
@@ -2033,7 +2040,7 @@
     // Forms marked data-keep (the event form, your sign-up) keep what you typed when a guild update re-renders the page.
     const kept = [...app.querySelectorAll('form[data-keep]')].map(f => [f.dataset.keep, [...f.elements].filter(x => x.name && x.type !== 'submit').map(x => [x.name, x.type === 'checkbox' ? x.checked : x.value])]);
     const keepFocus = active && active.form && active.form.dataset.keep ? [active.form.dataset.keep, active.name, (() => { try { return [active.selectionStart, active.selectionEnd]; } catch { return null; } })()] : null;
-    const foot = `<footer class="foot">Character data from Blizzard Entertainment, through the Battle.net API · Gear lists from the <a href="${GUIDES_URL}" target="_blank" rel="noopener">Wowhead class guides (WoW: Forever)</a> · Tooltips by Wowhead · <a href="privacy.html">Privacy</a>${FAN_NOTE}</footer>`;
+    const foot = footer(`<a href="${GUIDES_URL}" target="_blank" rel="noopener">Wowhead class guides (WoW: Forever)</a>`);
     // Until we know who you are and what you have. Characters saved on this computer by a signed-in account show right away.
     const knownHere = !!(C && L.owner);
     if (cloudReady && ((cloud.loading && !knownHere) || (cloud.user && !cloud.charsLoaded && !C))) {
@@ -2066,7 +2073,7 @@
       ${renderHeader(p)}
       ${renderTabs(p)}
       <main class="frame view${UI.tab === 'sim' ? ' simview' : ''}" role="tabpanel">${body}</main>
-      ${UI.tab === 'sim' ? '' : `<footer class="foot">Character data from Blizzard Entertainment, through the Battle.net API · Gear list: <a href="${esc((SPECS[specKey(C)] || {}).guide || GUIDES_URL)}" target="_blank" rel="noopener">Wowhead · ${esc(specLabel(C.cls, C.spec))} ${esc(CLASSES[C.cls].name)} BiS (WoW: Forever)</a> · Tooltips by Wowhead · <a href="privacy.html">Privacy</a>${FAN_NOTE}</footer>`}`;
+      ${UI.tab === 'sim' ? '' : footer(`<a href="${esc((SPECS[specKey(C)] || {}).guide || GUIDES_URL)}" target="_blank" rel="noopener">Wowhead · ${esc(specLabel(C.cls, C.spec))} ${esc(CLASSES[C.cls].name)} BiS (WoW: Forever)</a>`)}`;
     // the name box grows with the name and wraps a long first + last name onto two lines on phones;
     // browsers without field-sizing get the height set here
     const nameBox = app.querySelector('textarea.charname');

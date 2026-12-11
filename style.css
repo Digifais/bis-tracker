@@ -496,8 +496,30 @@ details.fold > div { padding-top: 0.5rem; }
   animation: rise .25s ease-out;
 }
 @keyframes rise { from { opacity: 0; transform: translate(-50%, 0.75rem); } }
-footer.foot { margin-top: 2.125rem; text-align: center; color: #7d7462; font-size: 0.8125rem; }
-footer.foot a { color: #b8a77e; }
+/* The footer: a riveted gold diamond between two fading lines, the credits in columns, the notices as fine print */
+footer.foot { margin: 2.75rem auto 0; padding-bottom: 1.5rem; max-width: 50rem; text-align: center; color: #8a8070; font-size: 0.8125rem; }
+footer.foot a { color: #c9b27a; text-decoration-color: rgba(201, 178, 122, .35); text-underline-offset: 0.18em; transition: color .15s, text-decoration-color .15s; }
+footer.foot a:hover { color: var(--gold); text-decoration-color: currentColor; }
+.footorn { display: flex; align-items: center; gap: 0.875rem; max-width: 34rem; margin: 0 auto 1.5rem; }
+.footorn::before, .footorn::after { content: ''; flex: 1; height: 1px; background: linear-gradient(90deg, transparent, var(--bronze) 55%, var(--gold-dim)); }
+.footorn::after { transform: scaleX(-1); }
+.footorn i { position: relative; flex: none; width: 0.6875rem; height: 0.6875rem; transform: rotate(45deg);
+  background: radial-gradient(circle at 35% 35%, #f3d27a, #8a6a26 60%, #3b2a0c);
+  box-shadow: 0 0 0 1px #000, 0 0 0 0.25rem var(--bg), 0 0 0 calc(0.25rem + 1px) var(--bronze), 0 0 1rem 0.125rem rgba(255, 209, 0, .18); }
+.footorn i::before, .footorn i::after { /* the small rivets either side */
+  content: ''; position: absolute; width: 0.3125rem; height: 0.3125rem; border-radius: 50%; top: 50%; left: 50%;
+  background: radial-gradient(circle at 35% 35%, #f3d27a, #8a6a26 60%, #3b2a0c); box-shadow: 0 0 0 1px #000;
+  transform: translate(-50%, -50%) rotate(-45deg) translateX(-1.25rem); }
+.footorn i::after { transform: translate(-50%, -50%) rotate(-45deg) translateX(1.25rem); }
+footer.foot .credits { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem 1.25rem; margin: 0 auto; padding: 0 0.5rem; }
+footer.foot .credits > div { padding: 0 0.25rem; }
+footer.foot .credits > div + div { border-left: 1px solid rgba(107, 85, 50, .35); }
+footer.foot dt { margin-bottom: 0.3125rem; font: 700 0.6875rem/1.2 'Cinzel', serif; letter-spacing: .1em; color: var(--gold-dim); }
+footer.foot dd { margin: 0; line-height: 1.4; color: #a39883; }
+@media (max-width: 40rem) {
+  footer.foot .credits { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  footer.foot .credits > div:nth-child(odd) { border-left: 0; }
+}
 
 /* ---------- responsive ---------- */
 @media (max-width: 1020px) {
@@ -675,7 +697,10 @@ footer.foot a { color: #b8a77e; }
 .brand img { width: 1.875rem; height: 1.875rem; filter: drop-shadow(0 2px 0.25rem rgba(0,0,0,.6)); }
 .brand span { font: 900 1.1875rem/1 'Cinzel', serif; color: var(--gold); text-shadow: 0 2px 0 #000; letter-spacing: .02em; }
 .brand small { font: 500 0.875rem 'Alegreya SC', serif; color: var(--muted); }
-footer.foot .fan { display: inline-block; max-width: 46rem; margin-top: 0.25rem; font-size: 0.75rem; line-height: 1.45; color: #5f5849; }
+footer.foot .fan { max-width: 44rem; margin: 1.5rem auto 0; padding: 1.125rem 0.75rem 0; border-top: 1px solid; border-image: linear-gradient(90deg, transparent, rgba(107, 85, 50, .55), transparent) 1;
+  font-size: 0.75rem; line-height: 1.55; color: #5f5849; }
+footer.foot .fan b { font-weight: 500; color: #7d7462; }
+footer.foot .footorn + .fan { margin-top: 0; padding-top: 0; border-top: 0; } /* the privacy page: just the notices */
 .welcome { margin-top: 0.625rem; }
 
 /* ---------- dual spec ---------- */
