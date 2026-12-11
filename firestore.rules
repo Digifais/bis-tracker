@@ -161,7 +161,8 @@ service cloud.firestore {
         allow delete: if isOfficer();
       }
 
-      // Sign-ups for an event. Document id: {eventId}_{uid}. pick is the officers' call: confirmed or bench.
+      // Sign-ups for an event. Document id: {eventId}_{uid}. pick is the officers' call: confirmed or bench, and after the
+      // raid noshow (it counts against attendance).
       // at is your place in line: it stays, or it's now (so nobody jumps the queue).
       match /signups/{sid} {
         function stillOpen(d) {
@@ -178,7 +179,7 @@ service cloud.firestore {
             && exists(/databases/$(database)/documents/guilds/$(gid)/events/$(d.eid))
             && validName(d.name, 40) && validName(d.char, 40)
             && d.status in ['yes', 'late', 'maybe', 'bench', 'no'] && d.role in ['tank', 'healer', 'dps']
-            && d.note is string && d.note.size() <= 80 && d.pick in ['', 'confirmed', 'bench'];
+            && d.note is string && d.note.size() <= 80 && d.pick in ['', 'confirmed', 'bench', 'noshow'];
         }
         allow read: if isMember();
         // your own sign-up; you can't pick yourself, only clear the officers' pick

@@ -1579,9 +1579,9 @@
       </div>
       <h2 class="lgroup"><span>For your guild</span></h2>
       <div class="lpoints">
-        ${point('inv_letter_15', 'Raid calendar', 'Officers plan raids and other events. Sign up in one click with any character and spec, see the raid by class and your raid group, and mark when you&#39;re away.')}
+        ${point('inv_letter_15', 'Raid calendar', 'Officers plan raids and other events. Sign up in one click, see the raid by class and your raid group, who needs which drop and who&#39;s ready, and mark when you&#39;re away.')}
         ${point('inv_box_01', 'Who needs what', 'Per dungeon and boss: everyone&#39;s upgrades and wishlists, so loot goes where it helps most.')}
-        ${point('inv_banner_02', 'Roster', 'Everyone&#39;s characters and how close each one is to BiS.')}
+        ${point('inv_banner_02', 'Roster', 'Everyone&#39;s characters, how close each one is to BiS, and how many of the last raids they came to.')}
       </div>
       <p class="fineprint lrules">Set your own rules per character: no crafting, no BoE world drops, no PvP and more. Works on phone and PC.</p>
     </section>`;
@@ -1726,7 +1726,7 @@
       <div class="roster">${members.map(m => {
         const cards = (byUid.get(m.uid) || []).sort((a, b) => a.name.localeCompare(b.name));
         return `<div class="member">
-          <div class="mhead"><b>${esc(m.name)}</b> ${statusChip(m.status)}${m.uid === me ? ' <span class="chip">You</span>' : ''}</div>
+          <div class="mhead"><b>${esc(m.name)}</b> ${statusChip(m.status)}${m.uid === me ? ' <span class="chip">You</span>' : ''}${attChip(m.uid)}</div>
           ${cards.length ? cards.map(card => `<div class="mchar"><img src="${ICON(specIcon(card.cls, card.spec), 'small')}" alt="">
             <span class="mname" style="color:${classColor(card.cls)}">${esc(card.name)}</span> <span class="muted">${esc(specLabel(card.cls, card.spec))} ${esc((CLASSES[card.cls] || {}).name || '')} · ${esc((RACES[card.race] || {}).name || '')}</span>
             <span class="xp mini" title="${esc(cardListName(card))} BiS"><span class="fill" style="width:${Number(card.pct) || 0}%"></span><span class="txt">${Number(card.pct) || 0}%</span></span></div>
@@ -1833,14 +1833,16 @@
     const n = { tank: 0, healer: 0, dps: 0 };
     const raid = [], bench = [], tent = [], absent = [], none = [];
     const take = x => { raid.push(x); n[x.role] = (n[x.role] || 0) + 1; };
-    const wants = all.filter(x => x.pick !== 'bench' && (SU_IN.includes(x.status) || (x.status === 'bench' && x.pick === 'confirmed')));
-    wants.filter(x => x.pick === 'confirmed').forEach(take);
+    const held = x => x.pick === 'confirmed' || x.pick === 'noshow'; // an officer put them in (a no-show keeps the spot they took)
+    const wants = all.filter(x => x.status !== 'no' && x.pick !== 'bench' && (SU_IN.includes(x.status) || held(x)));
+    wants.filter(held).forEach(take);
     for (const x of wants) {
-      if (x.pick === 'confirmed') continue;
+      if (held(x)) continue;
       if ((n[x.role] || 0) < (cap[x.role] || Infinity) && raid.length < size) take(x); else bench.push({ x, why: 'full' });
     }
     const day = evDay(e);
     for (const x of all) {
+      if (raid.includes(x)) continue;
       if (x.status === 'no') absent.push({ x, away: awayOf(x.uid, day) });
       else if (x.status === 'maybe') tent.push(x);
       else if (!raid.includes(x) && !bench.some(b => b.x === x)) bench.push({ x, why: x.pick === 'bench' ? 'officer' : 'self' });
@@ -1861,9 +1863,11 @@
   function myState(e) {
     const m = mySignup(e.id);
     if (!m) return awayOf(uid(), evDay(e)) ? { k: 'no', label: 'Away' } : null;
-    if (m.status === 'no' || m.status === 'maybe') return { k: m.status, label: SU_STATUS[m.status] };
-    if (!lineup(e).raid.includes(m)) return { k: 'bench', label: 'Bench' };
-    return { k: m.status, label: SU_STATUS[m.status] };
+    if (m.status === 'no') return { k: 'no', label: SU_STATUS.no };
+    const inRaid = lineup(e).raid.includes(m);
+    if (m.status === 'maybe' && !inRaid) return { k: 'maybe', label: SU_STATUS.maybe };
+    if (!inRaid) return { k: 'bench', label: 'Bench' };
+    return SU_IN.includes(m.status) ? { k: m.status, label: SU_STATUS[m.status] } : { k: 'yes', label: SU_STATUS.yes }; // confirmed by an officer
   }
   // Raid groups: { uid: group 1-8 }, set by the officers; pub: members see them
   function compOf(e) {
@@ -1878,6 +1882,62 @@
     const c = compOf(e), st = myState(e);
     return c.pub && canGroup(e) && st && SU_IN.includes(st.k) ? c.groups[uid()] || 0 : 0;
   }
+  // Which raid an event is, from its title ("Onyxia's Lair", "Barrow Deeps, second run"): then its loot is known
+  const normRaid = s => String(s || '').toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/\bthe\s+/g, '').replace(/\s+/g, ' ').trim();
+  const raidOf = e => RAIDS.find(r => r.zone && normRaid(e.title).includes(normRaid(r.name))) || null;
+  // A sign-up's character as the guild sees it (its card), and how ready it is for the spec it brings: BiS %, and from
+  // the player's Raid Prep tab the enchants the guide lists and the raid night checklist (null: not shared yet)
+  const cardFor = x => G.cards.find(c => c.uid === x.uid && c.charId === x.charId) || null;
+  const pairOf = v => (Array.isArray(v) && v.length === 2 && v.every(n => Number.isInteger(n) && n >= 0 && n <= 999) && v[0] <= v[1] ? v : null);
+  const ENCH_SLOTS = ['BACK', 'CHEST', 'WRIST', 'HANDS', 'FEET', 'MAIN_HAND']; // what an enchanter can enchant (shields aside)
+  const fracTxt = p => (!p ? '\u2014' : p[1] ? `${p[0]}/${p[1]}` : 'none'); // none: the guide lists no enchants
+  function readiness(x) {
+    const card = cardFor(x);
+    if (!card) return null;
+    const off = !!card.spec2 && x.spec === card.spec2 && x.spec !== card.spec;
+    return { card, off, pct: clampInt(off ? card.pct2 : card.pct, 0, 100), ench: pairOf(off ? card.ench2 : card.ench), bnet: card.enchBy === 'bnet', cl: pairOf(card.cl) };
+  }
+  const enchHow = r => (r.bnet ? 'enchanted back, chest, wrists, hands, feet and weapon, as Battle.net last saw them' : 'ticked on Raid Prep');
+  const rdyTitle = r => `${r.off ? 'Off-spec' : cardListName(r.card)} BiS ${r.pct}% · Enchants ${!r.ench ? 'not shared yet' : r.ench[1] ? `${fracTxt(r.ench)} (${enchHow(r)})` : 'none listed'} · Raid checklist ${r.cl ? fracTxt(r.cl) : 'not shared yet'}`;
+  // Attendance: of someone's last ten guild raids (raid events with sign-ups that are over, since they joined), how many
+  // they came to. In the line-up or on the bench counts; a no-show (the officers' pick after the raid) doesn't.
+  const ATT_N = 10;
+  const msOf = t => (typeof t === 'number' ? t : t && typeof t.toMillis === 'function' ? t.toMillis() : t && typeof t.seconds === 'number' ? t.seconds * 1000 : 0);
+  let attMemo = null;
+  function attendance() {
+    const now = Date.now(), min = Math.floor(now / 60e3);
+    const m0 = attMemo;
+    if (m0 && m0.ev === G.events && m0.su === G.signups && m0.mem === G.members && m0.away === G.away && m0.min === min) return m0.map;
+    const map = new Map(), members = G.members.filter(m => approvedStatus(m.status));
+    const past = G.events.filter(e => e.type === 'raid' && e.signup && evEnd(e) < now).sort((a, b) => b.start - a.start);
+    for (const e of past) {
+      if (members.every(m => (map.get(m.uid) || { n: 0 }).n >= ATT_N)) break;
+      const lu = lineup(e), where = new Map();
+      for (const x of lu.raid) where.set(x.uid, x.pick === 'noshow' ? 'noshow' : 'raid');
+      for (const b of lu.bench) where.set(b.x.uid, 'bench');
+      for (const x of lu.tent) where.set(x.uid, 'tent');
+      for (const a of lu.absent) where.set(a.x ? a.x.uid : a.m.uid, 'absent');
+      for (const m of members) {
+        const w = where.get(m.uid);
+        if (!w && e.start < msOf(m.joinedAt)) continue; // before they joined
+        const t = map.get(m.uid) || { n: 0, raid: 0, bench: 0, noshow: 0, tent: 0, absent: 0, none: 0 };
+        if (t.n >= ATT_N) continue;
+        t.n++; t[w || 'none']++;
+        map.set(m.uid, t);
+      }
+    }
+    attMemo = { ev: G.events, su: G.signups, mem: G.members, away: G.away, min, map };
+    return map;
+  }
+  function attTitle(t) {
+    const bits = [[t.raid, 'in the raid'], [t.bench, 'on the bench'], [t.noshow, 'no-show'], [t.tent, 'tentative'], [t.absent, 'absent'], [t.none, 'no answer']];
+    return `${t.n === 1 ? 'Last guild raid' : `Last ${t.n} guild raids`}: ${bits.filter(([n]) => n).map(([n, l]) => `${n} ${l}`).join(', ')}`;
+  }
+  function attChip(u) {
+    const t = attendance().get(u);
+    return t && t.n ? `<span class="att" title="${esc(attTitle(t))}">${t.raid + t.bench}/${t.n} raids</span>` : '';
+  }
+
   // Events in the next two weeks that ask for sign-ups, are still open, and that you haven't answered (or are away for).
   function unansweredEvents() {
     if (!G.approved) return [];
@@ -1990,13 +2050,16 @@
     const mine = mySignup(e.id);
     const open = suOpen(e), closes = closesAt(e);
     const icon = x => `<img src="${ICON(specIcon(x.cls, x.spec), 'small')}" alt="" title="${esc(specLabel(x.cls, x.spec))}">`;
-    const pickSel = x => (G.officer && x.status !== 'no' && x.status !== 'maybe' ? `<select class="supick" data-supick="${esc(x.eid)}_${esc(x.uid)}" aria-label="Confirm or bench ${esc(x.char)}">
-        ${[['', '—'], ['confirmed', 'Confirmed'], ['bench', 'Bench']].map(([v, l]) => `<option value="${v}" ${x.pick === v ? 'selected' : ''}>${l}</option>`).join('')}</select>` : '');
+    // after a raid starts, officers can also mark a no-show: it counts against attendance
+    const late = e.start <= Date.now() && e.type === 'raid';
+    const pickSel = x => (G.officer && x.status !== 'no' ? `<select class="supick" data-supick="${esc(x.eid)}_${esc(x.uid)}" aria-label="Officers' pick for ${esc(x.char)}">
+        ${[['', '—'], ['confirmed', 'Confirmed'], ['bench', 'Bench']].concat(late || x.pick === 'noshow' ? [['noshow', 'No-show']] : []).map(([v, l]) => `<option value="${v}" ${x.pick === v ? 'selected' : ''}>${l}</option>`).join('')}</select>` : '');
     // compact (in the class columns): the player's name only shows when you point at the character
+    const rdy = x => { const r = x.status !== 'no' && readiness(x); return r ? `<span class="rdy" title="${esc(rdyTitle(r))}">${r.pct}%</span>` : ''; };
     const row = (x, tag = '', compact = false) => `<div class="surow${x.uid === uid() ? ' mine' : ''}">
         <span class="sunum">${lu.order.get(x.uid) || ''}</span>${icon(x)}
-        <b style="color:${classColor(x.cls)}"${compact && x.name !== x.char ? ` title="${esc(x.name)}"` : ''}>${esc(x.char)}</b>${x.name !== x.char && !compact ? ` <small class="muted">${esc(x.name)}</small>` : ''}
-        ${x.status === 'late' ? '<span class="chip">Late</span>' : ''}${x.pick === 'confirmed' ? '<span class="chip confirmed">Confirmed</span>' : ''}${tag}
+        <b style="color:${classColor(x.cls)}"${compact && x.name !== x.char ? ` title="${esc(x.name)}"` : ''}>${esc(x.char)}</b>${x.name !== x.char && !compact ? ` <small class="muted">${esc(x.name)}</small>` : ''}${rdy(x)}
+        ${x.status === 'late' ? '<span class="chip">Late</span>' : ''}${x.pick === 'confirmed' ? '<span class="chip confirmed">Confirmed</span>' : ''}${x.pick === 'noshow' ? '<span class="chip noshow">No-show</span>' : ''}${tag}
         ${pickSel(x)}
         ${x.note ? `<small class="sunote">${esc(x.note)}</small>` : ''}
       </div>`;
@@ -2013,7 +2076,9 @@
     const cur = mine && L.chars[mine.charId] ? `${mine.charId}|${mine.spec === L.chars[mine.charId].spec2 ? 1 : 0}` : `${rawC().id}|${offOn(rawC()) ? 1 : 0}`;
     const st = myState(e), num = mine && lu.order.get(uid()), myG = myGroup(e);
     const comp = compOf(e), groupsTab = canGroup(e) && (G.officer || comp.pub);
-    const view = groupsTab && UI.evView === 'groups' ? 'groups' : 'signups';
+    const tabs = [['signups', 'Sign-ups']].concat(groupsTab ? [['groups', `Groups${G.officer && !comp.pub ? ' <small>draft</small>' : ''}`]] : [],
+      e.signup && raidOf(e) ? [['loot', 'Loot']] : [], e.signup && canGroup(e) ? [['ready', 'Readiness']] : []);
+    const view = tabs.some(([k]) => k === UI.evView) ? UI.evView : 'signups';
     const youNote = !mine ? '' : st.k === 'bench' && SU_IN.includes(mine.status) && mine.pick !== 'bench' ? ' · the raid is full: you move up when someone drops out'
       : mine.pick === 'bench' ? ' · benched by an officer' : mine.pick === 'confirmed' ? ' · confirmed by an officer' : '';
     const form = !open ? '' : `
@@ -2033,9 +2098,9 @@
         ${lu.bench.length ? `<span>Bench ${lu.bench.length}</span>` : ''}${lu.tent.length ? `<span>Tentative ${lu.tent.length}</span>` : ''}${lu.absent.length ? `<span>Absent ${lu.absent.length}</span>` : ''}
       </div>
       <p class="suclose">${open ? `Sign-ups close <b>${esc(fmtDay(closes))} ${esc(fmtTime(closes))}</b> (${esc(closeLabel(Number(e.close) || 0))}).`
-        : `Sign-ups closed ${esc(fmtDay(closes))} ${esc(fmtTime(closes))}.${G.officer ? ' Officers can still confirm and bench.' : ''}`}</p>
+        : `Sign-ups closed ${esc(fmtDay(closes))} ${esc(fmtTime(closes))}.${!G.officer ? '' : late ? ' Pick No-show for anyone who didn\'t come: attendance counts the raid and the bench.' : ' Officers can still confirm and bench.'}`}</p>
       ${form}
-      ${cols.length ? `<div class="clscols">${cols.map(([k, l]) => `<div class="clscol" style="--cc:${classColor(k)}">
+      ${cols.length ? `<div class="clscols${G.officer ? ' picks' : ''}">${cols.map(([k, l]) => `<div class="clscol" style="--cc:${classColor(k)}">
           <div class="clshead"><img src="${ICON('classicon_' + k, 'small')}" alt=""><b>${esc(CLASSES[k].name)}</b><small>${l.length}</small></div>
           ${l.map(x => row(x, '', true)).join('')}</div>`).join('')}</div>` : `<p class="fineprint">Nobody ${open ? 'has signed up yet' : 'signed up'}.</p>`}
       <div class="suextra">
@@ -2049,9 +2114,70 @@
       <div class="row evtools"><button class="btn dark sm" data-act="evclose">← Calendar</button>
         ${G.officer ? `<span class="spacer"></span><button class="btn dark sm" data-act="evedit" data-id="${esc(e.id)}">Edit</button><button class="btn dark sm" data-act="evdelete" data-id="${esc(e.id)}">Cancel event</button>` : ''}</div>
       ${e.notes ? `<p class="evnotes">${esc(e.notes)}</p>` : ''}
-      ${groupsTab ? `<nav class="evtabs" role="tablist">${[['signups', 'Sign-ups'], ['groups', `Groups${G.officer && !comp.pub ? ' <small>draft</small>' : ''}`]].map(([k, l]) => `<button type="button" role="tab" aria-selected="${view === k}" class="${view === k ? 'on' : ''}" data-act="evview" data-v="${k}">${l}</button>`).join('')}</nav>` : ''}
-      ${!e.signup ? '<p class="fineprint">No sign-ups for this event.</p>' : view === 'groups' ? renderGroups(e, lu, comp) : signupBlock}
+      ${e.signup && tabs.length > 1 ? `<nav class="evtabs" role="tablist">${tabs.map(([k, l]) => `<button type="button" role="tab" aria-selected="${view === k}" class="${view === k ? 'on' : ''}" data-act="evview" data-v="${k}">${l}</button>`).join('')}</nav>` : ''}
+      ${!e.signup ? '<p class="fineprint">No sign-ups for this event.</p>' : view === 'groups' ? renderGroups(e, lu, comp)
+        : view === 'loot' ? renderLoot(e, lu) : view === 'ready' ? renderReady(e, lu) : signupBlock}
     </section>`;
+  }
+
+  // Loot for this raid: per boss, which of the players signed up need each drop (BiS upgrades, and wishlist items)
+  function renderLoot(e, lu) {
+    const key = 'z' + raidOf(e).zone, inst = instOf(key);
+    const who = [...lu.raid.map(x => [x, '']), ...lu.bench.map(b => [b.x, 'bench']), ...lu.tent.map(x => [x, 'tentative'])];
+    const bosses = new Map(), placed = new Map(); // boss -> item -> [who]; item -> the boss it's listed under
+    for (const [x, where] of who) {
+      const card = cardFor(x);
+      if (!card) continue;
+      const wishes = new Set((card.wish || []).map(Number)), main = new Set((card.needs || []).map(Number));
+      const offNeeds = new Set(card.spec2 ? (card.needs2 || []).map(Number) : []);
+      for (const id of new Set([...main, ...wishes, ...offNeeds])) {
+        const os = !main.has(id) && offNeeds.has(id);
+        const src = os ? srcFor(card, id, card.spec2) : srcFor(card, id);
+        if (!src || instKeyOfSrc(src) !== key) continue;
+        if (!placed.has(id)) placed.set(id, bossKeyOf({ src }));
+        const bk = placed.get(id);
+        if (!bosses.has(bk)) bosses.set(bk, new Map());
+        const items = bosses.get(bk);
+        if (!items.has(id)) items.set(id, []);
+        items.get(id).push({ card, wish: wishes.has(id), os, where });
+      }
+    }
+    const inRaid = ws => ws.filter(w => !w.where).length;
+    const chip = w => whoChip(w).replace('class="who-chip ', `class="who-chip ${w.where ? 'out' : ''} `).replace('title="', `title="${w.where ? esc(upFirst(w.where)) + ' · ' : ''}`);
+    const order = [...bosses.keys()].sort((a, b) => (a === '') - (b === '') || bosses.get(b).size - bosses.get(a).size);
+    return `<p class="fineprint">What the players signed up need from ${esc(inst.name)}: upgrades on their BiS list, and ★ wishlist items. <span class="os-key">OS</span> = off spec. Faded: on the bench or tentative. The number is how many in the raid want it.</p>
+      ${order.length ? `<div class="lootlist">${order.map(bk => `<div class="lboss">${bk ? `<div class="boss">${bossHead(bk)}</div>` : ''}${[...bosses.get(bk).entries()]
+        .sort((a, b) => inRaid(b[1]) - inRaid(a[1]) || b[1].length - a[1].length)
+        .map(([id, ws]) => {
+          const it = { id, name: (META.item[id] || {}).n || `Item #${id}`, src: ITEM_SRC.get(id) };
+          ws.sort((a, b) => !!a.where - !!b.where || a.os - b.os || b.wish - a.wish || a.card.name.localeCompare(b.card.name));
+          return `<div class="prow gneed">${slotIcon(it)}<div>${itemLink(it)}<div class="whos">${ws.map(chip).join(' ')}</div></div><span class="count">${inRaid(ws) || ''}</span></div>`;
+        }).join('')}</div>`).join('')}</div>`
+      : `<p class="empty-note">Nobody signed up needs anything from ${esc(inst.name)} yet. Drops show up here once they're on someone's BiS list or wishlist.</p>`}`;
+  }
+
+  // Readiness of the players signed up: BiS %, enchants and raid checklist (from their Raid Prep tab), and attendance
+  function renderReady(e, lu) {
+    const att = attendance();
+    const cell = (p, label) => `<span class="rdc${p && p[1] && p[0] >= p[1] ? ' ok' : ''}" title="${label}">${fracTxt(p)}</span>`;
+    const row = (x, tag) => {
+      const r = readiness(x), t = att.get(x.uid);
+      return `<div class="rdrow${x.uid === uid() ? ' mine' : ''}">
+        <span class="rdwho"><img src="${ICON(specIcon(x.cls, x.spec), 'small')}" alt=""><b style="color:${classColor(x.cls)}" title="${esc(x.name)} · ${esc(specLabel(x.cls, x.spec))}">${esc(x.char)}</b>${tag ? `<small class="why">${tag}</small>` : ''}</span>
+        ${r ? `<span class="xp mini" title="${esc(rdyTitle(r))}"><span class="fill" style="width:${r.pct}%"></span><span class="txt">${r.pct}%</span></span>` : '<span class="rdc">\u2014</span>'}
+        ${cell(r && r.ench, !r ? 'Enchants' : r.ench && !r.ench[1] ? 'Enchants: Battle.net hasn&#39;t synced this gear, and the guide lists none' : `Enchants: ${enchHow(r)}`)}${cell(r && r.cl, r && r.cl && !r.cl[1] ? 'Raid checklist: empty' : 'Raid checklist')}
+        <span class="rdc" title="${t && t.n ? esc(attTitle(t)) : 'No guild raids yet'}">${t && t.n ? `${t.raid + t.bench}/${t.n}` : '\u2014'}</span>
+      </div>`;
+    };
+    const head = '<div class="rdrow rdhead"><span>Player</span><span>BiS</span><span>Enchants</span><span>Checklist</span><span>Raids</span></div>';
+    const rs = lu.raid.map(readiness).filter(Boolean), n = lu.raid.length;
+    const done = k => rs.filter(r => r[k] && r[k][1] && r[k][0] >= r[k][1]).length;
+    const others = [...lu.bench.map(b => [b.x, 'bench']), ...lu.tent.map(x => [x, 'tentative'])];
+    return `${n ? `<div class="evcounts"><span>Average BiS ${rs.length ? Math.round(rs.reduce((a, r) => a + r.pct, 0) / rs.length) : 0}%</span>
+        <span class="${done('ench') === n ? 'ok' : ''}">All enchants ${done('ench')}/${n}</span><span class="${done('cl') === n ? 'ok' : ''}">Checklist done ${done('cl')}/${n}</span></div>` : ''}
+      <p class="fineprint">Enchants: enchanted back, chest, wrists, hands, feet and weapon, as Battle.net last saw the gear (or the guide's enchants ticked on Raid Prep). Checklist: the raid night checklist on Raid Prep. Raids: of their last ${ATT_N} guild raids, how many they came to (the bench counts). \u2014: not shared yet.</p>
+      ${n ? `<div class="rdtable">${head}${lu.raid.map(x => row(x, '')).join('')}</div>` : `<p class="fineprint">Nobody ${suOpen(e) ? 'has signed up yet' : 'signed up'}.</p>`}
+      ${others.length ? `<h3 class="sub-h">Bench and tentative <small>${others.length}</small></h3><div class="rdtable">${head}${others.map(([x, t]) => row(x, t)).join('')}</div>` : ''}`;
   }
 
   // Raid groups: officers drag players into groups (or click a player, then a spot), members see them once published
@@ -2798,7 +2924,7 @@
       if (t.name === 'size') delete t.dataset.auto; // your own pick stays
       return;
     }
-    if (t.dataset.supick) { if (G.officer) guildOp(() => fb.fsM.setDoc(ref('guilds', G.gid, 'signups', t.dataset.supick), { pick: ['confirmed', 'bench'].includes(t.value) ? t.value : '' }, { merge: true })); return; }
+    if (t.dataset.supick) { if (G.officer) guildOp(() => fb.fsM.setDoc(ref('guilds', G.gid, 'signups', t.dataset.supick), { pick: ['confirmed', 'bench', 'noshow'].includes(t.value) ? t.value : '' }, { merge: true })); return; }
     switch (t.dataset.bind) {
       case 'charName': C.name = t.value.trim().replace(/\s+/g, ' ').slice(0, NAME_MAX) || C.name; UI.bnetErr = ''; commit(); break;
       case 'reals': C.reals = Math.max(0, parseInt(t.value, 10) || 0); commit(); break;
@@ -3571,15 +3697,23 @@
     const off = c.spec2 ? specNeeds(asSpec(c, true)) : null;
     const secondIds = new Set(c.weapon === '2h' ? [] : HAND_KEYS.flatMap(k => slotInfo(k, c).second.map(i => String(i.id))));
     const wish = Object.keys(c.wish).map(Number).filter(n => n && (!c.have[n] || secondIds.has(String(n))));
+    // readiness for raid night. Enchants: of the gear Battle.net last saw on the character, the slots an enchanter can
+    // enchant; without that, the guide's enchants ticked on the Raid Prep tab. And the raid checklist from Raid Prep.
+    const worn = c.worn && Array.isArray(c.worn.items) ? c.worn.items.filter(x => ENCH_SLOTS.includes(x.slot)) : [];
+    const wornEnch = worn.length ? [worn.filter(x => x.ench).length, worn.length] : null;
+    const ench = v => { const l = enchantList(v), pre = v.isOff ? v.spec + ':' : ''; return [l.filter(e => c.enchants[pre + e.key]).length, l.length]; };
+    const cl = Array.isArray(c.checklist) ? c.checklist : [];
     return {
       uid: uid(), charId: c.id, name: c.name, race: c.race, cls: c.cls, spec: c.spec, faction: factionOf(c),
       pct: main.p.pct, done: main.p.done, total: main.p.total, needs: [...main.needs], wish, list: listOf(c),
       // off spec: what only the off spec needs ("OS" for the guild), and its progress
       spec2: c.spec2 || null, pct2: off ? off.p.pct : null, needs2: off ? [...off.needs].filter(id => !main.needs.has(id)) : [],
+      ench: wornEnch || ench(c), ench2: c.spec2 ? wornEnch || ench(asSpec(c, true)) : null, enchBy: wornEnch ? 'bnet' : 'prep',
+      cl: [cl.filter(x => x.done).length, cl.length],
       updatedAt: Date.now(),
     };
   }
-  const cardKey = x => JSON.stringify([x.name, x.race, x.cls, x.spec, x.pct, x.done, x.total, x.needs, x.wish, x.spec2 || null, x.pct2 ?? null, x.needs2 || [], x.list || 'pre']);
+  const cardKey = x => JSON.stringify([x.name, x.race, x.cls, x.spec, x.pct, x.done, x.total, x.needs, x.wish, x.spec2 || null, x.pct2 ?? null, x.needs2 || [], x.list || 'pre', x.ench || null, x.ench2 || null, x.enchBy || null, x.cl || null]);
   async function publishCard(c) {
     if (!c || !G.gid) return;
     const card = cardOf(c);

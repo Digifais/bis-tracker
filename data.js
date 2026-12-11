@@ -135,12 +135,12 @@ const INSTANCES = {
   other:    { name: 'Other sources', short: 'Other', kind: 'other' },
 };
 
-// WoW: Forever raids, suggested as event titles in the guild calendar (size: players). The first three opened on
-// 9 December 2026; add new ones here as they open.
+// WoW: Forever raids, suggested as event titles in the guild calendar (size: players; zone: the Wowhead zone its loot
+// drops in, for an event's Loot tab). The first three opened on 9 December 2026; add new ones here as they open.
 const RAIDS = [
-  { name: 'Hyjal Summit', size: 20 },
-  { name: 'Barrow Deeps', size: 10 },
-  { name: "Onyxia's Lair", size: 40 },
+  { name: 'Hyjal Summit', size: 20, zone: 16597 },
+  { name: 'Barrow Deeps', size: 10, zone: 16871 },
+  { name: "Onyxia's Lair", size: 40, zone: 2159 },
 ];
 const ZONE_INSTANCE = { 1584: 'brd', 2017: 'strat', 2057: 'scholo', 16554: 'blackmaw', 16667: 'shaper' };
 const UBRS_NPCS = [9816, 10264, 10429, 10339, 10430, 10363, 10509, 10899, 16042];
