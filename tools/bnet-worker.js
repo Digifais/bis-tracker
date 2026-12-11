@@ -9,7 +9,8 @@
  *                             (add it as a Secret). It only signs sign-in tokens; the account needs no roles.
  *   FIREBASE_WEB_API_KEY      the apiKey from the site's firebase-config.js (plain text: it's public by design), for the
  *                             clean-up's sign-in
- *   ALLOWED_ORIGINS           optional: sites allowed to use it, comma-separated (default https://digifais.github.io)
+ *   ALLOWED_ORIGINS           optional: sites allowed to use it, comma-separated (default https://bisbound.com and
+ *                             https://digifais.github.io, the old address, which GitHub forwards to bisbound.com)
  *   GUILD_NAME, GUILD_REGION  optional: the one guild this site is for (default High Grade Slackers, eu)
  *   OFFICER_RANK              optional: in-game ranks up to this number are officers on the site (default 1: rank 0 is
  *                             the guild master, rank 1 the officers). Higher ranks are members.
@@ -54,7 +55,7 @@
  */
 
 const REGIONS = ['us', 'eu', 'kr', 'tw'];
-const SITE = 'https://digifais.github.io/bisbound/';
+const SITE = 'https://bisbound.com/';
 const CACHE_MS = 5 * 60 * 1000; // the same character again within 5 minutes is answered from memory
 const NAME_PART = /^[\p{L}]{2,24}$/u;
 const QUALITY = { POOR: 0, COMMON: 1, UNCOMMON: 2, RARE: 3, EPIC: 4, LEGENDARY: 5, ARTIFACT: 6, HEIRLOOM: 7 };
@@ -70,7 +71,7 @@ const icons = new Map();  // item id → icon file name: icons don't change, so 
 
 export default {
   async fetch(req, env) {
-    const allowed = String(env.ALLOWED_ORIGINS || 'https://digifais.github.io').split(',').map(s => s.trim()).filter(Boolean);
+    const allowed = String(env.ALLOWED_ORIGINS || 'https://bisbound.com,https://digifais.github.io').split(',').map(s => s.trim()).filter(Boolean);
     const origin = req.headers.get('Origin') || '';
     const cors = {
       'Access-Control-Allow-Origin': allowed.includes(origin) ? origin : allowed[0],

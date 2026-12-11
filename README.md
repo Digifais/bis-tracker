@@ -1,6 +1,6 @@
-<h1 align="center"><a href="https://digifais.github.io/bisbound/"><img src="brand/banner.jpg" alt="BiSbound: Best-in-Slot for WoW: Forever" width="100%"></a></h1>
+<h1 align="center"><a href="https://bisbound.com/"><img src="brand/banner.jpg" alt="BiSbound: Best-in-Slot for WoW: Forever" width="100%"></a></h1>
 
-<p align="center"><b><a href="https://digifais.github.io/bisbound/">digifais.github.io/bisbound</a></b></p>
+<p align="center"><b><a href="https://bisbound.com/">bisbound.com</a></b></p>
 
 **BiSbound** is a Classic-styled Best-in-Slot tracker for WoW: Forever, pre-raid and raid, for every class and spec, for you and your guild. It is fan-made and not affiliated with or endorsed by Blizzard Entertainment or Wowhead.
 
@@ -20,14 +20,14 @@ Quest and reputation items are filtered for your faction. Hidden items still sho
 
 ## Brand
 
-- **Name**: always written **BiSbound**: a capital B and S, a lowercase i, one word. Only addresses use lowercase `bisbound`, because the site's address only works in lowercase. On the site the name is written like an epic item link, **[BiSbound]**, in epic purple (`#b048f8`) set in [Marcellus](https://fonts.google.com/specimen/Marcellus).
+- **Name**: always written **BiSbound**: a capital B and S, a lowercase i, one word. Only addresses are written in lowercase: `bisbound.com` and the repository `Digifais/bisbound`. On the site the name is written like an epic item link, **[BiSbound]**, in epic purple (`#b048f8`) set in [Marcellus](https://fonts.google.com/specimen/Marcellus).
 - **Icon**: the star crest, a gold four-point star with a cut purple gem, drawn as an epic item icon. `icon.svg` is the master drawing. `icon-32.png` and `icon-64.png` are the tab icons, `icon-192.png` is the logo, and `apple-touch-icon.png` is the home-screen icon (a full square, because phones round the corners themselves). `brand/banner.jpg` is the banner at the top of this page, and `brand/social-preview.png` (1280×640) is the picture shown when someone shares a link to the repository.
 - **Colours and fonts**: headings in gold (`#ffd100`) in Cinzel, text in Alegreya and Alegreya SC, the name in epic purple.
 - All of it is original: no Blizzard logos, icons or fonts.
 
 ## How it is built
 
-Plain HTML/CSS/JS with no build step, hosted on GitHub Pages.
+Plain HTML/CSS/JS with no build step, hosted on GitHub Pages at [bisbound.com](https://bisbound.com/) (the `CNAME` file; the domain and its DNS are at Cloudflare). GitHub forwards the old address, digifais.github.io/bisbound, to it.
 
 - `data.js`: races, classes, slots, dungeons and the rules.
 - `gear.js` and `meta.js`: generated. `python3 -I tools/build-gear.py` downloads every spec's guide and the Wowhead tooltips (cached in `.cache/`) and writes both files.
