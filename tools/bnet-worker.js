@@ -40,7 +40,7 @@
  */
 
 const REGIONS = ['us', 'eu', 'kr', 'tw'];
-const SITE = 'https://digifais.github.io/bis-tracker/';
+const SITE = 'https://digifais.github.io/bisbound/';
 const CACHE_MS = 5 * 60 * 1000; // the same character again within 5 minutes is answered from memory
 const NAME_PART = /^[\p{L}]{2,24}$/u;
 const QUALITY = { POOR: 0, COMMON: 1, UNCOMMON: 2, RARE: 3, EPIC: 4, LEGENDARY: 5, ARTIFACT: 6, HEIRLOOM: 7 };

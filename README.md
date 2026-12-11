@@ -2,7 +2,7 @@
 
 A Classic-styled pre-raid Best-in-Slot tracker for WoW: Forever, for every class and spec, for you and your guild.
 
-**Live:** https://digifais.github.io/bis-tracker/
+**Live:** https://digifais.github.io/bisbound/
 
 You sign in with your Battle.net account to use it. Your characters are saved to your account and follow you to every computer; signing out removes them from that computer until you sign in again.
 
