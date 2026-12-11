@@ -1038,7 +1038,7 @@ function postOf(ev, sus, eid, cfg, role, now = Date.now()) {
   const desc = [[`\u{1F5D3}\uFE0F <t:${s}:D>`, `\u23F0 ${time}`, `\u23F3 <t:${s}:R>`].join('\u2003')];
   const lu = ev.signup ? lineupOf(ev, sus) : null;
   if (lu) {
-    desc.push(`**${lu.raid.length}**${ev.size ? `/${ev.size}` : ''} in the line-up · `
+    desc.push('', `**${lu.raid.length}**${ev.size ? `/${ev.size}` : ''} in the line-up · `
       + (open ? `sign-ups close <t:${sec(closesAt(ev))}:R>` : 'sign-ups are closed'));
   }
   if (ev.notes) desc.push('', clip(String(ev.notes), 1500));
