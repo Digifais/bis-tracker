@@ -630,6 +630,7 @@ const EV_TYPES = { raid: ['Raid', 0xff8000], dungeon: ['Dungeon', 0x3d9bff], pvp
 const CLASSES = ['warrior', 'paladin', 'hunter', 'rogue', 'priest', 'shaman', 'mage', 'warlock', 'druid'];
 const TANKS = new Set(['warrior-protection', 'paladin-protection', 'druid-feral-tank']);
 const HEALERS = new Set(['paladin-holy', 'priest-discipline', 'priest-holy', 'shaman-restoration', 'druid-restoration']);
+const MELEE = new Set(['warrior-arms', 'warrior-fury', 'paladin-retribution', 'rogue-assassination', 'rogue-combat', 'rogue-subtlety', 'shaman-enhancement', 'druid-feral-dps']);
 const roleOf = (cls, spec) => (TANKS.has(`${cls}-${spec}`) ? 'tank' : HEALERS.has(`${cls}-${spec}`) ? 'healer' : 'dps');
 const specName = s => ({ 'feral-dps': 'Feral (cat)', 'feral-tank': 'Feral (bear)' }[s] || String(s || '').split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' '));
 const discordReady = env => !!(env.DISCORD_APP_ID && env.DISCORD_PUBLIC_KEY && env.DISCORD_BOT_TOKEN && env.FIREBASE_SERVICE_ACCOUNT && env.FIREBASE_WEB_API_KEY);
@@ -1032,21 +1033,37 @@ function postOf(ev, sus, eid, cfg, role, now = Date.now()) {
     return out || '—';
   };
   const desc = [`<t:${sec(ev.start)}:F> (<t:${sec(ev.start)}:R>) · ${durText(Number(ev.dur) || 0)}`];
-  const fields = [];
-  if (ev.signup) {
-    const lu = lineupOf(ev, sus);
-    const capTxt = k => (Number.isFinite(lu.cap[k]) && lu.cap[k] > 0 ? `/${lu.cap[k]}` : '');
+  const lu = ev.signup ? lineupOf(ev, sus) : null;
+  if (lu) {
     desc.push(`**${lu.raid.length}**${ev.size ? `/${ev.size}` : ''} in the line-up · `
       + (open ? `sign-ups close <t:${sec(closesAt(ev))}:R>` : 'sign-ups are closed'));
-    for (const [k, label] of [['tank', 'Tanks'], ['healer', 'Healers'], ['dps', 'DPS']]) {
-      const xs = lu.raid.filter(x => x.role === k);
-      fields.push({ name: `${label} (${xs.length}${capTxt(k)})`, value: list(xs, '\n', 1024), inline: true });
-    }
-    for (const [xs, label] of [[lu.bench, 'Bench'], [lu.tent, 'Tentative'], [lu.absent, 'Absent']]) {
-      if (xs.length) fields.push({ name: `${label} (${xs.length})`, value: list(xs, ', ', 1024), inline: false });
-    }
   }
   if (ev.notes) desc.push('', clip(String(ev.notes), 1500));
+  const title = clip(String(ev.title), 250), footer = open ? 'Sign up with the buttons, or on BiSbound' : 'BiSbound';
+  let fields = [];
+  if (lu) {
+    // three columns: the tanks with the healers under them, melee, ranged
+    const capTxt = k => (Number.isFinite(lu.cap[k]) && lu.cap[k] > 0 ? `/${lu.cap[k]}` : '');
+    const of = k => lu.raid.filter(x => x.role === k);
+    const tanks = of('tank'), heals = of('healer'), melee = of('dps').filter(x => MELEE.has(`${x.cls}-${x.spec}`));
+    const ranged = of('dps').filter(x => !melee.includes(x));
+    const make = max => {
+      const t = list(tanks, '\n', max / 2), hHead = `**Healers (${heals.length}${capTxt('healer')})**`;
+      return [
+        { name: `Tanks (${tanks.length}${capTxt('tank')})`, value: `${t}\n\n${hHead}\n${list(heals, '\n', max - t.length - hHead.length - 3)}`, inline: true },
+        { name: `Melee (${melee.length})`, value: list(melee, '\n', max), inline: true },
+        { name: `Ranged (${ranged.length})`, value: list(ranged, '\n', max), inline: true },
+        ...[[lu.bench, 'Bench'], [lu.tent, 'Tentative'], [lu.absent, 'Absent']].filter(([xs]) => xs.length)
+          .map(([xs, label]) => ({ name: `${label} (${xs.length})`, value: list(xs, ', ', max), inline: false })),
+      ];
+    };
+    // Discord takes at most 6000 characters in a post: a long one shortens its lists until it fits
+    const room = 5900 - desc.join('\n').length - title.length - typeName.length - footer.length;
+    for (const max of [1024, 640, 400, 240, 120]) {
+      fields = make(max);
+      if (fields.reduce((n, f) => n + f.name.length + f.value.length, 0) <= room) break;
+    }
+  }
   const rows = [];
   if (open) {
     rows.push({ type: 1, components: [['yes', 3], ['late', 2], ['maybe', 2], ['bench', 2], ['no', 4]]
@@ -1056,9 +1073,9 @@ function postOf(ev, sus, eid, cfg, role, now = Date.now()) {
   return {
     content: role ? `<@&${role}>` : '',
     embeds: [{
-      author: { name: typeName }, title: clip(String(ev.title), 250), url: evUrl(eid), color,
+      author: { name: typeName }, title, url: evUrl(eid), color,
       description: desc.join('\n'), fields,
-      footer: { text: open ? 'Sign up with the buttons, or on BiSbound' : 'BiSbound' },
+      footer: { text: footer },
       timestamp: new Date(ev.start).toISOString(),
     }],
     components: rows,
