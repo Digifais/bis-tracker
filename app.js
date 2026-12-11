@@ -55,14 +55,22 @@
   const obj = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
   const uidShort = () => Math.random().toString(36).slice(2, 8);
 
+  // A spec's gear lists: the pre-raid list, then its raid lists (per phase) where the guide ranks for raiding.
+  const specLists = sp => (sp ? [sp.items, ...Object.values(sp.raids || {}).map(r => r.items)] : []);
   // First source per item across all specs: the guild page needs to know where an item drops.
   const ITEM_SRC = new Map();
-  for (const sp of Object.values(SPECS)) for (const i of sp.items) if (!ITEM_SRC.has(i.id)) ITEM_SRC.set(i.id, i.src);
+  for (const sp of Object.values(SPECS)) for (const l of specLists(sp)) for (const i of l) if (!ITEM_SRC.has(i.id)) ITEM_SRC.set(i.id, i.src);
 
   /* ================= specs & characters ================= */
   const specKey = c => `${c.cls}-${c.spec}`;
   const specsOf = cls => Object.keys(SPECS).filter(k => SPECS[k].cls === cls).map(k => k.slice(cls.length + 1));
   const specLabel = (cls, spec) => (SPECS[`${cls}-${spec}`] || {}).spec || spec;
+  // Which list a character follows (c.list): 'pre', or a raid list of its spec ('p1': Phase 1). A spec without that raid
+  // list (an off spec, say) follows the pre-raid list.
+  const raidLists = c => (SPECS[specKey(c)] || {}).raids || {};
+  const listOf = c => (c.list && c.list !== 'pre' && raidLists(c)[c.list] ? c.list : 'pre');
+  const listName = c => (listOf(c) === 'pre' ? 'Pre-raid' : raidLists(c)[listOf(c)].name);
+  const cardListName = card => { const r = card.list && ((SPECS[`${card.cls}-${card.spec}`] || {}).raids || {})[card.list]; return r ? r.name : 'Pre-raid'; };
   const factionOf = c => RACES[c.race].faction;
   const rangedName = c => CLASSES[c.cls].ranged;
 
@@ -108,6 +116,7 @@
       showSide: !!s.showSide,
       rules: {},
       goal: GOAL_BY_KEY[s.goal] ? s.goal : 'best',
+      list: typeof s.list === 'string' && /^(pre|raid|p\d{1,2})$/.test(s.list) ? s.list : 'pre', // gear list, see listOf
       region: BNET_REGIONS[s.region] ? s.region : BNET_REGIONS[obj(s.bnet).region] ? s.bnet.region : 'eu', // Battle.net region, for the gear sync
       worn: null, // { at, items: [{ slot, id, name, q, i, ench }] }: what the character wore in the game at the last sync (i: icon)
       avatar: AVATAR_URL.test(s.avatar) ? s.avatar : null, // the character's portrait from the last Battle.net sync
@@ -276,11 +285,12 @@
   /* ================= gear helpers ================= */
   const itemCache = new Map();
   function guideItems(c) {
-    const k = `${specKey(c)}|${factionOf(c)}`;
+    const lk = listOf(c);
+    const k = `${specKey(c)}|${factionOf(c)}|${lk}`;
     if (!itemCache.has(k)) {
       const sp = SPECS[specKey(c)];
       const fac = factionOf(c);
-      itemCache.set(k, (sp ? sp.items : []).filter(i => !i.fac || i.fac === fac).map((i, n) => ({
+      itemCache.set(k, (sp ? (lk === 'pre' ? sp.items : sp.raids[lk].items) : []).filter(i => !i.fac || i.fac === fac).map((i, n) => ({
         id: i.id, slot: i.slot, r: i.r, src: i.src, note: i.note || '', n,
         name: (META.item[i.id] || {}).n || `Item #${i.id}`,
         cat: CAT_OF[i.src.k] || null,
@@ -708,7 +718,7 @@
         <div class="sub">Level ${levelOf(C)} ${esc(RACES[C.race].name)} <span class="cls" style="color:${classColor(C.cls)}">${esc(CLASSES[C.cls].name)}</span> · ${specSwitch()}</div>
         <div class="xp" title="${goalOf(C).key === 'best' ? 'Slots where you own the best item you can get under your rules' : `Slots where you own an item graded ${esc(goalOf(C).label.toLowerCase())}, or the best you can get if that is lower`}. Change what counts under Settings &amp; Sync.">
           <div class="fill" style="width:${p.pct}%"></div>
-          <div class="txt">${C.isOff ? `Off spec (${esc(specLabel(C.cls, C.spec))})` : 'Pre-raid'} ${esc(goalOf(C).short)} · ${p.done} / ${p.total} slots · ${p.pct}%</div>
+          <div class="txt">${C.isOff ? `Off spec (${esc(specLabel(C.cls, C.spec))})` : esc(listName(C))} ${esc(goalOf(C).short)} · ${p.done} / ${p.total} slots · ${p.pct}%</div>
         </div>
       </div>
       ${G.approved && !G.wait.has('events') ? `<button class="raid" id="raidTimer" data-act="raidopen" title="Open on the guild calendar">${raidTimerHTML()}</button>` : ''}
@@ -807,7 +817,7 @@
   function renderCharacter(infos, p, groups) {
     const left = ['head', 'neck', 'shoulder', 'back', 'chest', 'wrist'];
     const right = ['hands', 'waist', 'legs', 'feet'];
-    const top = sortGroups(groups.filter(g => isRun(g.inst)))[0];
+    const top = sortGroups(groups.filter(g => isRun(g.inst) && g.inst.kind !== 'raid'))[0]; // a raid isn't a run you just go and do
     const realsNeed = needReals(infos);
     const twoH = C.weapon === '2h';
     const wpn = twoH ? infos.twohand.equipped[0] : null;
@@ -816,7 +826,7 @@
     return `
     <div class="char-layout">
       <section class="frame">
-        <div class="frame-title">${esc(C.name)}<small>Click a slot to see your options · <a href="#settings" data-act="tab" data-tab="settings" class="rules-link">${esc(rulesSummary())}</a></small></div>
+        <div class="frame-title">${esc(C.name)}<small>Click a slot to see your options · <a href="#settings" data-act="tab" data-tab="settings" class="rules-link">${esc(rulesSummary())}</a>${listSwitch()}</small></div>
         ${bnetBar()}
         <div class="doll">
           <div class="col left">${left.map(k => dollSlot(infos[k], 0, 'left')).join('')}</div>
@@ -844,6 +854,15 @@
       </section>
       ${renderSlotPanel(infos[UI.slot])}
     </div>`;
+  }
+
+  // "Pre-raid list (Phase 1 raid)": which list the slots follow, and a click to the other one, where the spec has a raid list
+  function listSwitch() {
+    const keys = Object.keys(raidLists(C));
+    if (!keys.length) return '';
+    const cur = listOf(C), next = cur === 'pre' ? keys[0] : keys[keys.indexOf(cur) + 1] || 'pre';
+    const name = k => (k === 'pre' ? 'Pre-raid' : raidLists(C)[k].name);
+    return ` · <b>${esc(listName(C))} list</b> (<button class="linkbtn" data-act="list" data-key="${esc(next)}" title="Show the ${esc(name(next).toLowerCase())} list">${esc(name(next))}</button>)`;
   }
 
   function itemRow(it, inf) {
@@ -960,7 +979,8 @@
 
   function renderPlan(groups) {
     const sorted = sortGroups(groups.slice());
-    const runs = sorted.filter(g => isRun(g.inst));
+    const runs = sorted.filter(g => isRun(g.inst) && g.inst.kind !== 'raid');
+    const raids = sorted.filter(g => g.inst.kind === 'raid');
     const others = sorted.filter(g => !isRun(g.inst));
     const kindOrder = { vendor: 0, quest: 1, long: 2 };
     others.sort((a, b) => (kindOrder[a.inst.kind] ?? 9) - (kindOrder[b.inst.kind] ?? 9));
@@ -974,6 +994,9 @@
         <button class="toggle" data-act="toggleside"><span class="check ${C.showSide ? 'on' : ''}">✓</span> Show sidegrades</button>
       </div>
       ${runs.length ? `<div class="cards">${runs.map(groupCard).join('')}</div>` : '<p class="empty-note">No dungeon upgrades left. Time to raid!</p>'}
+      ${raids.length ? `<h2 class="frame-title" style="margin:2.125rem 0 0.375rem;background:none;border:0">Raids</h2>
+        <p class="plan-note">Raid loot drops on your guild's raid nights. Put a ★ on what you want, so your officers see it under <a href="#guild" data-act="tab" data-tab="guild">Guild</a>.</p>
+        <div class="cards">${raids.map(groupCard).join('')}</div>` : ''}
       ${others.length ? `<h2 class="frame-title" style="margin:2.125rem 0 1.125rem;background:none;border:0">Quests, vendors &amp; long-term goals</h2>
         <div class="cards">${others.map(groupCard).join('')}</div>` : ''}
       ${cleared.length ? `<p class="done-list"><b>Nothing left for you in:</b> ${cleared.map(esc).join(' · ')}</p>` : ''}
@@ -1327,7 +1350,7 @@
         : G.approved ? 'Your officers plan raids on the guild calendar. <button class="linkbtn" data-act="raidopen">Open the calendar</button>'
         : 'Join a guild to see your next raid here.'}</div>
       <div class="ready-row">
-        <div><b>${p.pct}%</b><span>Pre-raid ${esc(goalOf(C).short)}</span></div>
+        <div><b>${p.pct}%</b><span>${esc(listName(C))} ${esc(goalOf(C).short)}</span></div>
         ${ench.length ? `<div><b>${enchDone}/${ench.length}</b><span>Enchants</span></div>` : ''}
         <div><b>${clDone}/${C.checklist.length}</b><span>Raid checklist</span></div>
       </div>
@@ -1503,7 +1526,7 @@
     return `<section class="frame landing">
       <img class="llogo" src="icon-192.png?v=13" alt="" width="96" height="96">
       <h1>BiSbound</h1>
-      <p class="ltag">Pre-raid Best-in-Slot for WoW: Forever, for you and your guild</p>
+      <p class="ltag">Pre-raid and raid Best-in-Slot for WoW: Forever, for you and your guild</p>
       <div class="lclasses">${Object.keys(CLASSES).map(k => `<img src="${ICON('classicon_' + k, 'medium')}" alt="" title="${esc(CLASSES[k].name)}">`).join('')}</div>
       ${invite}
       <div class="lpoints">
@@ -1542,7 +1565,7 @@
   const specSrc = new Map();
   function srcFor(card, id, spec = card.spec) {
     const k = `${card.cls}-${spec}`;
-    if (!specSrc.has(k)) specSrc.set(k, new Map(((SPECS[k] || {}).items || []).map(i => [i.id, i.src])));
+    if (!specSrc.has(k)) specSrc.set(k, new Map(specLists(SPECS[k]).flat().map(i => [i.id, i.src])));
     return specSrc.get(k).get(id) || ITEM_SRC.get(id);
   }
   function needsByInstance() {
@@ -1625,7 +1648,7 @@
           <div class="mhead"><b>${esc(m.name)}</b> <span class="chip ${m.status === 'member' ? '' : 'rare'}">${esc(STATUS_LABEL[m.status] || m.status)}</span>${m.uid === me ? ' <span class="chip">You</span>' : ''}</div>
           ${cards.length ? cards.map(card => `<div class="mchar"><img src="${ICON(specIcon(card.cls, card.spec), 'small')}" alt="">
             <span class="mname" style="color:${classColor(card.cls)}">${esc(card.name)}</span> <span class="muted">${esc(specLabel(card.cls, card.spec))} ${esc((CLASSES[card.cls] || {}).name || '')} · ${esc((RACES[card.race] || {}).name || '')}</span>
-            <span class="xp mini" title="Pre-raid BiS"><span class="fill" style="width:${Number(card.pct) || 0}%"></span><span class="txt">${Number(card.pct) || 0}%</span></span></div>
+            <span class="xp mini" title="${esc(cardListName(card))} BiS"><span class="fill" style="width:${Number(card.pct) || 0}%"></span><span class="txt">${Number(card.pct) || 0}%</span></span></div>
             ${card.spec2 && SPECS[`${card.cls}-${card.spec2}`] ? `<div class="mchar off"><img src="${ICON(specIcon(card.cls, card.spec2), 'small')}" alt="">
               <span class="muted">Off spec: ${esc(specLabel(card.cls, card.spec2))}</span>
               <span class="xp mini" title="Off-spec BiS"><span class="fill" style="width:${Number(card.pct2) || 0}%"></span><span class="txt">${Number(card.pct2) || 0}%</span></span></div>` : ''}`).join('') : '<div class="mchar muted">No characters shared yet</div>'}
@@ -1940,10 +1963,27 @@
   }
 
   /* ================= settings ================= */
+  function listCard() {
+    const lists = raidLists(C), cur = listOf(C);
+    const opts = [['pre', 'Pre-raid', "Gear you can get before raiding: dungeons, quests, crafting, reputation. The guide's pre-raid ranking."]]
+      .concat(Object.entries(lists).map(([k, l]) => [k, l.name, `Raid loot and the pre-raid pieces still worth it, as the guide ranks them for raiding (Wowhead calls it “${l.tab}”).`]));
+    return `<section class="frame">
+        <div class="frame-title">Gear list for ${esc(C.name)}<small>Which of the guide's lists your slots, bar and loot plan follow</small></div>
+        ${opts.length > 1 ? `<div role="radiogroup" aria-label="Gear list">
+        ${opts.map(([k, label, desc]) => `<button class="rule" data-act="list" data-key="${esc(k)}" role="radio" aria-checked="${k === cur}">
+            <span class="check radio ${k === cur ? 'on' : ''}">✓</span>
+            <b>${esc(label)}</b>
+            <small>${esc(desc)}</small>
+          </button>`).join('')}
+        </div>
+        <p class="fineprint" style="margin-top:0.625rem">What you ticked stays ticked when you switch. Your guild sees the list you follow.</p>`
+        : `<p>Wowhead's ${esc(specLabel(C.cls, C.spec))} ${esc(CLASSES[C.cls].name)} guide has no raid list yet, so ${esc(C.name)} follows the pre-raid list. When the guide gets one, you can switch to it here.</p>`}
+      </section>`;
+  }
   function goalCard() {
     const g = goalOf(C);
     return `<section class="frame">
-        <div class="frame-title">Goal for ${esc(C.name)}<small>What counts as done on your pre-raid bar</small></div>
+        <div class="frame-title">Goal for ${esc(C.name)}<small>What counts as done on your progress bar</small></div>
         <div role="radiogroup" aria-label="What counts as done">
         ${GOALS.map(x => `<button class="rule" data-act="goal" data-key="${x.key}" role="radio" aria-checked="${x.key === g.key}">
             <span class="check radio ${x.key === g.key ? 'on' : ''}">✓</span>
@@ -2007,6 +2047,7 @@
   function renderSettings() {
     return `<div class="settings">
       ${charCard()}
+      ${listCard()}
       ${goalCard()}
       ${rulesCard()}
       <section class="frame">
@@ -2243,13 +2284,20 @@
       commit();
     },
     toggleside() { C.showSide = !C.showSide; commit(); },
+    list(b) {
+      const k = b.dataset.key;
+      if ((k !== 'pre' && !raidLists(C)[k]) || listOf(C) === k) return;
+      C.list = k;
+      commit();
+      toast(`${esc(C.name)} now follows the <b>${esc(listName(C))}</b> list: ${progress(allSlotInfo()).pct}% done.`);
+    },
     goal(b) {
       const g = GOAL_BY_KEY[b.dataset.key];
       if (!g || goalOf(C).key === g.key) return;
       const before = progress(allSlotInfo()).pct;
       C.goal = g.key;
       commit();
-      toast(`Goal: <b>${esc(g.label)}</b>. Your pre-raid bar: ${before}% → ${progress(allSlotInfo()).pct}%.`);
+      toast(`Goal: <b>${esc(g.label)}</b>. Your ${esc(listName(C))} bar: ${before}% → ${progress(allSlotInfo()).pct}%.`);
     },
     rule(b) {
       const r = RULE_BY_KEY[b.dataset.key];
@@ -3134,13 +3182,13 @@
     const wish = Object.keys(c.wish).map(Number).filter(n => n && (!c.have[n] || secondIds.has(String(n))));
     return {
       uid: uid(), charId: c.id, name: c.name, race: c.race, cls: c.cls, spec: c.spec, faction: factionOf(c),
-      pct: main.p.pct, done: main.p.done, total: main.p.total, needs: [...main.needs], wish,
+      pct: main.p.pct, done: main.p.done, total: main.p.total, needs: [...main.needs], wish, list: listOf(c),
       // off spec: what only the off spec needs ("OS" for the guild), and its progress
       spec2: c.spec2 || null, pct2: off ? off.p.pct : null, needs2: off ? [...off.needs].filter(id => !main.needs.has(id)) : [],
       updatedAt: Date.now(),
     };
   }
-  const cardKey = x => JSON.stringify([x.name, x.race, x.cls, x.spec, x.pct, x.done, x.total, x.needs, x.wish, x.spec2 || null, x.pct2 ?? null, x.needs2 || []]);
+  const cardKey = x => JSON.stringify([x.name, x.race, x.cls, x.spec, x.pct, x.done, x.total, x.needs, x.wish, x.spec2 || null, x.pct2 ?? null, x.needs2 || [], x.list || 'pre']);
   async function publishCard(c) {
     if (!c || !G.gid) return;
     const card = cardOf(c);

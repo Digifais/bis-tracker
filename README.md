@@ -2,7 +2,7 @@
 
 <p align="center"><b><a href="https://digifais.github.io/bisbound/">digifais.github.io/bisbound</a></b></p>
 
-**BiSbound** is a Classic-styled pre-raid Best-in-Slot tracker for WoW: Forever, for every class and spec, for you and your guild. It is fan-made and not affiliated with or endorsed by Blizzard Entertainment or Wowhead.
+**BiSbound** is a Classic-styled Best-in-Slot tracker for WoW: Forever, pre-raid and raid, for every class and spec, for you and your guild. It is fan-made and not affiliated with or endorsed by Blizzard Entertainment or Wowhead.
 
 You sign in with your Battle.net account to use it. Your characters are saved to your account and follow you to every computer; signing out removes them from that computer until you sign in again.
 
@@ -15,6 +15,7 @@ You sign in with your Battle.net account to use it. Your characters are saved to
 - **Settings & Sync**: your characters, rules (no crafting, no BoE world drops, no PvP, no Tier 0.5 chain, no Undermine Reals vendor), live sync between computers, and a backup code.
 
 Gear lists come from the [Wowhead class guides for WoW: Forever](https://www.wowhead.com/forever/guides/classes) (Phase 1).
+Every spec has a pre-raid list. Where a guide ranks for raiding (raid drops in its tables, like Restoration Druid's "Phase 1 BiS"), the spec also gets a raid list, and each character picks which list to follow under Settings & Sync. In such a guide, items that drop in a raid or whose source Wowhead doesn't know yet are raid-only, and the guide's pre-raid gear set counts as the pre-raid BiS.
 Quest and reputation items are filtered for your faction. Hidden items still show greyed out per slot.
 
 ## Brand

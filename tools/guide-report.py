@@ -34,14 +34,9 @@ def main():
     def link(i):
         return '[%s](%s/item=%s)' % (name(i).replace('[', '(').replace(']', ')'), WH, i)
 
-    broken, sections = [], []
-    for key, old in old_g.items():
-        new = new_g.get(key)
-        if not new or len(new['items']) < len(old['items']) / 2:
-            broken.append('%s: %d items before, %d now' % (key, len(old['items']), len(new['items']) if new else 0))
-            continue
-        before = {(it['id'], it['slot']): it for it in old['items']}
-        after = {(it['id'], it['slot']): it for it in new['items']}
+    def changes(old_items, new_items):
+        before = {(it['id'], it['slot']): it for it in old_items}
+        after = {(it['id'], it['slot']): it for it in new_items}
         lines = []
         for k, it in after.items():
             if k not in before:
@@ -58,11 +53,36 @@ def main():
             elif {**was, 'r': None} != {**it, 'r': None}:
                 what = [w for w, f in (('where it comes from', 'src'), ('note', 'note'), ('faction', 'fac')) if was.get(f) != it.get(f)]
                 lines.append('- **Changed:** %s (%s): %s' % (link(it['id']), SLOTS.get(it['slot'], it['slot']), ', '.join(what) or 'details'))
+        return lines
+
+    broken, sections = [], []
+    for key, old in old_g.items():
+        new = new_g.get(key)
+        if not new or len(new['items']) < len(old['items']) / 2:
+            broken.append('%s: %d items before, %d now' % (key, len(old['items']), len(new['items']) if new else 0))
+            continue
+        title = '%s %s' % (new['spec'], new['cls'].title())
+        head = '[The guide](%s), last updated %s.' % (new['guide'], new.get('updated') or '?')
+        lines = changes(old['items'], new['items'])
         if old.get('enchants') != new.get('enchants'):
             lines.append('- **Enchants** changed.')
         if lines:
-            title = '%s %s' % (new['spec'], new['cls'].title())
-            sections.append('### %s\n[The guide](%s), last updated %s.\n\n%s' % (title, new['guide'], new.get('updated') or '?', '\n'.join(lines)))
+            sections.append('### %s, pre-raid\n%s\n\n%s' % (title, head, '\n'.join(lines)))
+        # raid lists, per phase
+        old_r, new_r = old.get('raids') or {}, new.get('raids') or {}
+        for lk, rl in new_r.items():
+            if lk not in old_r:
+                sections.append('### %s, %s\n%s\n\n- **New list:** %d items, from the guide\'s *%s* ranking.'
+                                % (title, rl['name'], head, len(rl['items']), rl.get('tab') or rl['name']))
+            elif len(rl['items']) < len(old_r[lk]['items']) / 2:
+                broken.append('%s %s: %d items before, %d now' % (key, rl['name'], len(old_r[lk]['items']), len(rl['items'])))
+            else:
+                lines = changes(old_r[lk]['items'], rl['items'])
+                if lines:
+                    sections.append('### %s, %s\n%s\n\n%s' % (title, rl['name'], head, '\n'.join(lines)))
+        for lk, rl in old_r.items():
+            if lk not in new_r:
+                sections.append('### %s, %s\n%s\n\n- **List removed:** the guide no longer has it.' % (title, rl['name'], head))
     for key in new_g:
         if key not in old_g:
             sections.append('### %s %s\nNew guide: [%s](%s), %d items.' % (new_g[key]['spec'], new_g[key]['cls'].title(), key, new_g[key]['guide'], len(new_g[key]['items'])))
@@ -76,8 +96,9 @@ def main():
         report.append('**Some guides could not be read**, so nothing was changed:\n\n' + '\n'.join('- ' + b for b in broken))
     else:
         if sections:
+            n = len({x.split('\n', 1)[0].split(',')[0] for x in sections})
             report.append('Wowhead changed %d guide%s since the gear lists were last built. **Merging this pull request '
-                          'publishes the new lists on the site.**' % (len(sections), '' if len(sections) == 1 else 's'))
+                          'publishes the new lists on the site.**' % (n, '' if n == 1 else 's'))
             report += sections
         if meta_changed or other_meta:
             report.append('### Names and icons\n%s' % (

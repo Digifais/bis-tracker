@@ -78,6 +78,9 @@ ALLIANCE_FACTIONS = {509, 730, 890, 72, 47, 69, 54}
 HORDE_WORDS = re.compile(r'orgrimmar|thunder bluff|undercity|darkspear|frostwolf|defiler|outrider|high warlord|^raider |\bhorde\b')
 ALLIANCE_WORDS = re.compile(r'ironforge|stormwind|darnassus|gnomeregan|stormpike|silverwing|highlander|arathor|theramore|^sentinel\'s|grand marshal|\balliance\b')
 RANK_VALUE = {'BiS': 5, 'Great': 4, 'Good': 3, 'Option': 2, 'Situational': 1}
+# Raids whose Wowhead tooltip says "Type: Zone": Onyxia's Lair, Molten Core, Blackwing Lair, Zul'Gurub, the two Ahn'Qiraj
+# raids and Naxxramas.
+RAID_ZONES = {2159, 2717, 2677, 1977, 3429, 3428, 3456}
 
 
 def fetch(url, path, binary=False):
@@ -114,6 +117,43 @@ def guide_markup(key):
         raise RuntimeError('no guide markup for ' + key)
     updated = re.search(r'"dateModified"\s*:\s*"([^"]+)"', html) or re.search(r'Updated\s*(?:on)?\s*([0-9/]{8,10})', html)
     return best, (updated.group(1)[:10] if updated else '')
+
+
+def gear_sets(md):
+    """The gear sets at the top of a guide ([tabs name=gear-sets]: "Phase 1 BiS", "Pre-Raid Best Options"…), each a
+    Slot / Name / Source table: [(tab name, [(item id, source cell)])]."""
+    i = md.find('[tabs name=gear-sets]')
+    if i < 0:
+        return []
+    spans, depth, cur = [], 0, None
+    for m in re.finditer(r'\[(/?)(tabs?)\b([^\]]*)\]', md[i:]):
+        close, tag, attrs = m.groups()
+        if tag == 'tabs':
+            depth += -1 if close else 1
+        elif depth == 1 and not close:
+            n = re.search(r'name="?([^"\]]*)', attrs)
+            cur = [n.group(1).strip() if n else '', i + m.end()]
+        elif depth == 1 and close and cur:
+            spans.append((cur[0], md[cur[1]:i + m.start()]))
+            cur = None
+        if depth == 0:
+            break
+    out = []
+    for name, chunk in spans:
+        items = []
+        for tb in re.findall(r'\[table[^\]]*\](.*?)\[/table\]', chunk, flags=re.S):
+            rows = [re.findall(r'\[td[^\]]*\](.*?)\[/td\]', r, flags=re.S) for r in re.findall(r'\[tr[^\]]*\](.*?)\[/tr\]', tb, flags=re.S)]
+            head = [strip(c).lower() for c in rows[0]] if rows else []
+            if 'slot' not in head or not ({'name', 'item'} & set(head)):
+                continue  # the Enchants table
+            ni = head.index('name') if 'name' in head else head.index('item')
+            si = head.index('source') if 'source' in head else None
+            for r in rows[1:]:
+                for iid in ids('item', r[ni] if ni < len(r) else '')[:1]:
+                    items.append((iid, r[si] if si is not None and si < len(r) else ''))
+            break
+        out.append((name, items))
+    return out
 
 
 def strip(s):
@@ -391,7 +431,7 @@ def main():
                 if src.get('item'): item_ids.add(src['item'])
         for slot, lst in enchants.items():
             for kind, i in lst: ench_ids[kind].add(i)
-        raw[key] = (rows_out, enchants, updated)
+        raw[key] = (rows_out, enchants, updated, gear_sets(md))
         print(f'{key:22} rows={len(rows_out):3}', file=sys.stderr)
 
     print(f'items={len(item_ids)} npcs={len(npc_ids)} quests={len(quest_ids)}', file=sys.stderr)
@@ -422,7 +462,8 @@ def main():
         tt = d.get('tooltip') or ''
         ty = re.search(r'Type: ([^<]+)', tt)
         lv = re.search(r'Level (\d+)(?:-(\d+))?', tt)
-        meta['zone'][i] = {'n': d.get('name', ''), 't': (ty.group(1).strip() if ty else ''), 'lv': int((lv.group(2) or lv.group(1))) if lv else 0}
+        meta['zone'][i] = {'n': d.get('name', ''), 't': 'Raid' if i in RAID_ZONES else (ty.group(1).strip() if ty else ''),
+                           'lv': int((lv.group(2) or lv.group(1))) if lv else 0}
     for i, d in quests.items():
         if d: meta['quest'][i] = {'n': d.get('name', '')}
     for i, d in spells.items():
@@ -430,8 +471,8 @@ def main():
 
     out = {}
     problems = []
-    for key, (rows, enchants, updated) in raw.items():
-        cls, label, role, path = GUIDES[key]
+    def build_list(key, rows):
+        """One ranked list from a guide's rows: an item's best rank across the tabs it's in."""
         best = {}
         tabs_of = {}  # h3 -> its guide tabs, in order
         for row in rows:
@@ -475,9 +516,59 @@ def main():
             top_tabs = [t for t in tabs if any(v == top and tt == t for v, tt, _ in seen)]
             if len(tabs) > 1 and top_tabs and len(top_tabs) < len(tabs):
                 e['note'] = ' / '.join(top_tabs)
-        out[key] = {'cls': cls, 'spec': label, 'role': role, 'guide': WH + path, 'updated': updated,
-                    'items': list(best.values()),
+        return list(best.values())
+
+    def raid_drop(row):
+        src = row['src']
+        z = src.get('zone') or (meta['npc'].get(src['npc'], {}).get('z') if src.get('npc') else None)
+        return meta['zone'].get(z, {}).get('t') == 'Raid'
+
+    PRE_RAID = re.compile(r'pre[- ]?raid', re.I)
+
+    for key, (rows, enchants, updated, sets) in raw.items():
+        cls, label, role, path = GUIDES[key]
+        out[key] = {'cls': cls, 'spec': label, 'role': role, 'guide': WH + path, 'updated': updated, 'items': [],
                     'enchants': {s: [[k, i] for k, i in lst] for s, lst in enchants.items()}}
+        # A guide whose ranked tables have raid drops ranks for raiding (Restoration Druid since Phase 1: Onyxia, Hyjal
+        # Summit and the pre-raid pieces in one table per slot). That ranking becomes the raid list, and the pre-raid list
+        # is the same tables without the raid gear. Guides without raid drops keep one list, all tabs merged, as before.
+        raid_sets = [(n, its) for n, its in sets if not PRE_RAID.search(n)]
+        pre_sets = [(n, its) for n, its in sets if PRE_RAID.search(n)]
+        # raid gear: drops in a raid, or comes from somewhere Wowhead doesn't know yet. In a guide that ranks for raiding
+        # those are the new Phase items (pre-raid gear is long documented), so they stay off the pre-raid list.
+        is_raid = lambda r: raid_drop(r) or r['src']['k'] == 'other'
+        if sum(1 for r in rows if raid_drop(r)) < 3:
+            out[key]['items'] = build_list(key, rows)
+            continue
+        # guide tabs around the ranked tables: the ones with raid drops are the raid list, the others pre-raid
+        tabs = {r['tab'] for r in rows if r['tab']}
+        raid_tabs = {t for t in tabs if not PRE_RAID.search(t) and sum(1 for r in rows if r['tab'] == t and raid_drop(r)) >= 3}
+        raid_rows = [r for r in rows if not raid_tabs or not r['tab'] or r['tab'] in raid_tabs]
+        pre_rows = [dict(r) for r in rows if not (r['tab'] in raid_tabs or is_raid(r))]  # copies: their ranks change below
+        # the guide's pre-raid sets: the first is the pre-raid BiS; the others ("Low Effort") name the items they use
+        if pre_sets:
+            best_ids = {i for i, _ in pre_sets[0][1]}
+            listed = {r['id'] for r in pre_rows}
+            for r in pre_rows:
+                if r['id'] in best_ids:
+                    r['r'] = 'BiS'
+            for i, src in pre_sets[0][1]:
+                if i not in listed:
+                    listed.add(i)
+                    pre_rows.append({'id': i, 'sec': '', 'sslot': None, 'r': 'BiS', 'note': '', 'tab': None, 'base': None,
+                                     'src': parse_source(src), 'fac': None})
+            for n, its in pre_sets[1:]:
+                tag = re.sub(r'^\s*pre[- ]?raid\s*', '', n, flags=re.I).strip() or n
+                for r in pre_rows:
+                    if r['id'] in {i for i, _ in its} and not r['note'] and r['id'] not in best_ids:
+                        r['note'] = tag[:40]
+        out[key]['items'] = build_list(key, pre_rows)
+        names = sorted(raid_tabs) or [n for n, _ in raid_sets]
+        phase = next((m.group(1) for n in names for m in [re.search(r'phase\s*(\d+)', n, re.I)] if m), None)
+        lk = 'p' + phase if phase else 'raid'
+        out[key]['raids'] = {lk: {'name': 'Phase %s raid' % phase if phase else 'Raid', 'tab': ' / '.join(names),
+                                  'items': build_list(key, raid_rows)}}
+        print(f'{key:22} pre-raid {len(out[key]["items"])} items, {out[key]["raids"][lk]["name"]} {len(out[key]["raids"][lk]["items"])} items', file=sys.stderr)
 
     with open(os.path.join(ROOT, 'gear.js'), 'w') as f:
         f.write('/* Generated by tools/build-gear.py from the Wowhead WoW: Forever BiS guides. Do not edit by hand. */\n')
