@@ -1032,7 +1032,10 @@ function postOf(ev, sus, eid, cfg, role, now = Date.now()) {
     }
     return out || '—';
   };
-  const desc = [`<t:${sec(ev.start)}:F> (<t:${sec(ev.start)}:R>) · ${durText(Number(ev.dur) || 0)}`];
+  // the date, the time from start to end and the countdown, each with its icon, in each reader's own time
+  const s = sec(ev.start), dur = Number(ev.dur) || 0;
+  const time = `<t:${s}:t>${dur > 0 && dur < 1440 ? ` – <t:${s + dur * 60}:t>` : dur ? ` · ${durText(dur)}` : ''}`;
+  const desc = [[`\u{1F5D3}\uFE0F <t:${s}:D>`, `\u23F0 ${time}`, `\u23F3 <t:${s}:R>`].join('\u2003')];
   const lu = ev.signup ? lineupOf(ev, sus) : null;
   if (lu) {
     desc.push(`**${lu.raid.length}**${ev.size ? `/${ev.size}` : ''} in the line-up · `
