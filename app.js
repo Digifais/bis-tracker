@@ -666,7 +666,7 @@
     </select>`;
   }
 
-  const BRAND = `<div class="brand"><img src="icon-64.png?v=12" alt="" width="30" height="30"><span>BiS Tracker</span><small>for WoW: Forever</small></div>`;
+  const BRAND = `<div class="brand"><img src="icon-64.png?v=13" alt="" width="30" height="30"><span>BiS Tracker</span><small>for WoW: Forever</small></div>`;
   // Blizzard's fan site rules ask for their trademark and copyright notices on the site, and their API terms for Blizzard
   // to be named as the source of the character data (in the footer), without the site looking endorsed. The gear grades are Wowhead's
   // (ZAM Network, LLC owns Wowhead's content), so they are credited too.
@@ -1493,7 +1493,7 @@
       : cloud.status === 'syncing' ? `<p class="muted">${esc(cloud.msg)}</p>` : '';
     const point = (icon, title, text) => `<div class="lpoint"><img src="${ICON(icon)}" alt=""><div><b>${title}</b><span>${text}</span></div></div>`;
     return `<section class="frame landing">
-      <img class="llogo" src="icon-192.png?v=12" alt="" width="96" height="96">
+      <img class="llogo" src="icon-192.png?v=13" alt="" width="96" height="96">
       <h1>BiS Tracker</h1>
       <p class="ltag">Pre-raid Best-in-Slot for WoW: Forever, for you and your guild</p>
       <div class="lclasses">${Object.keys(CLASSES).map(k => `<img src="${ICON('classicon_' + k, 'medium')}" alt="" title="${esc(CLASSES[k].name)}">`).join('')}</div>
