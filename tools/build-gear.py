@@ -74,6 +74,8 @@ ZONE_NAMES = [('lower bosses', 1583), ('blackrock spire', 1583), ('upper blackro
               ("sothos and jarien", 2017), ('dire maul', 2557), ('tribute', 2557), ('maraudon', 2100), ('blackmaw hold', 16554)]
 PVP_WORDS = re.compile(r'warsong|alterac valley|arathi basin|silverwing|defilers|league of arathor|frostwolf|stormpike|outriders|darkspear islands|honor\b')
 NPC_ZONE = {247207: 16554}  # Blackmaw Behemoth: Blackmaw Hold (Wowhead has no map for it)
+T05_NPCS = {230319, 230317}  # Deliana (Ironforge) and Mokvar (Orgrimmar): the Tier 0.5 upgrade quests
+VENDOR_TITLE = re.compile(r'quartermaster|supply officer|vendor|merchant', re.I)
 HORDE_FACTIONS = {510, 729, 889, 76, 81, 68, 530, 911}
 ALLIANCE_FACTIONS = {509, 730, 890, 72, 47, 69, 54}
 HORDE_WORDS = re.compile(r'orgrimmar|thunder bluff|undercity|darkspear|frostwolf|defiler|outrider|high warlord|^raider |\bhorde\b')
@@ -315,6 +317,18 @@ def npc_zone(id_, d, bosses):
     return next((bosses[n.strip().lower()] for n in names if n.strip().lower() in bosses), 0)
 
 
+def npc_kind(id_, d):
+    """What a guide's bare NPC link is when it isn't a boss, from the NPC's tooltip (its title and faction lines):
+    't05' (the Tier 0.5 quests), 'pvp' (a battleground quartermaster such as the Silverwing Supply Officer), 'vendor'
+    (another quartermaster or vendor), or None for a boss or rare."""
+    if id_ in T05_NPCS:
+        return 't05'
+    text = ' '.join(re.findall(r'<td>([^<]+)</td>', d.get('tooltip') or '')).lower()  # not the name, which is in <b>
+    if VENDOR_TITLE.search(text):
+        return 'pvp' if PVP_WORDS.search(text) else 'vendor'
+    return None
+
+
 def item_faction(name, tooltip):
     fids = {int(x) for x in re.findall(r'faction=(\d+)', tooltip or '')}
     if fids & HORDE_FACTIONS and not fids & ALLIANCE_FACTIONS: return 'H'
@@ -463,6 +477,7 @@ def main():
     bosses = raid_bosses()
     npc_zones = {i: npc_zone(i, d, bosses) for i, d in npcs.items() if d}
     zone_ids |= {z for z in npc_zones.values() if z}
+    npc_kinds = {i: npc_kind(i, d or {}) for i, d in npcs.items()}
     quests = fetch_all('quest', quest_ids)
     zones = fetch_all('zone', zone_ids)
     spells = fetch_all('spell', ench_ids['spell'] | EXTRA_SPELLS)
@@ -515,6 +530,13 @@ def main():
             if not slot:
                 problems.append(f'{key}: no slot for {row["id"]} ({row["sec"]})'); continue
             src = dict(row['src'])
+            # a guide that only links the NPC: a vendor or the Tier 0.5 quests, not a boss to kill out in the world
+            kind = npc_kinds.get(src.get('npc')) if src['k'] == 'boss' else None
+            if kind == 'vendor':
+                src['k'] = 'vendor'
+                src.pop('alt', None)
+            elif kind:
+                src = {'k': kind, **({'fac': src['fac']} if src.get('fac') else {})}
             if src['k'] in ('boss', 'vendor', 'zone') and not src.get('zone') and src.get('npc'):
                 z = meta['npc'].get(src['npc'], {}).get('z')
                 if z: src['zone'] = z
