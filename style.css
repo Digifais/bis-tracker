@@ -1042,7 +1042,7 @@ button.gempty:hover, .picking button.gempty { border-color: var(--gold-dim); col
   font-family: 'Cinzel', serif; color: var(--gold); opacity: .8;
 }
 .simframe { position: relative; display: block; width: 100%; height: calc(100vh - 1.5rem); min-height: 36rem; border: 0; background: transparent; }
-/* raid drops ranked by WoWSims' engine */
+/* the best raid gear, found by WoWSims' engine */
 .simrank { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid rgba(107, 85, 50, .45); }
 .simrank h2 { margin: 0 0 0.375rem; font: 700 1.125rem 'Cinzel', serif; color: var(--gold); text-shadow: 0 2px 0 #000; }
 .simrank .warn { color: #e0a040; }
@@ -1053,20 +1053,47 @@ button.gempty:hover, .picking button.gempty { border-color: var(--gold-dim); col
 .simset-sum { font-size: 0.9375rem; }
 .rankopts { display: flex; gap: 0.5rem 1.125rem; flex-wrap: wrap; align-items: center; margin-bottom: 0.625rem; }
 .rankopts label { display: inline-flex; gap: 0.5rem; align-items: center; font: 700 0.875rem 'Alegreya SC', serif; color: var(--muted); }
+.rankopts .hint { margin: 0; }
 .rankraids { display: inline-flex; gap: 0.25rem 1rem; flex-wrap: wrap; }
 .toggle:disabled { opacity: .5; cursor: default; }
-.batchline select { padding: 0.125rem 0.375rem; font-size: 0.875rem; margin: 0 0.25rem; }
 .rankprog { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; margin: 0.25rem 0 0.375rem; }
 .rankbar { flex: 1 1 12rem; height: 0.5rem; border-radius: 0.25rem; overflow: hidden; background: #0a0806; box-shadow: 0 0 0 1px var(--bronze), inset 0 1px 0.25rem #000; }
 .rankbar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--gold-dim), var(--gold)); transition: width .3s; }
 .rankprog-text { font-size: 0.875rem; color: var(--ink); }
 .rankres { margin-top: 0.875rem; }
-.rankres .subtabs { justify-content: flex-start; margin: 0.25rem 0 0.75rem; }
-.rankres .subtab { padding: 0.25rem 0.75rem; font-size: 0.8125rem; }
-.ranklist { max-height: 34rem; overflow-y: auto; padding-right: 0.25rem; margin-bottom: 0.5rem; }
-.rrow { grid-template-columns: 2.5rem minmax(0, 1fr) auto; }
-.rgain { text-align: right; white-space: nowrap; font: 700 1.0625rem/1.2 'Alegreya', serif; }
-.rgain small { display: block; font: 500 0.75rem 'Alegreya', serif; color: var(--muted); }
-.rgain.up b { color: var(--ok); }
-.rgain.same b { color: var(--gold-2); }
-.rgain.down b { color: #c98b7f; }
+.rank-sum { font-size: 0.9375rem; }
+.rank-sum .bis-v { font: 700 1.25rem 'Alegreya', serif; color: var(--gold); }
+.simrank .up { color: var(--ok); }
+.simrank .same { color: var(--gold-2); }
+.simrank .down { color: #c98b7f; }
+.rankres > .row { margin: 0.25rem 0 0.875rem; }
+.bisgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(15rem, 19rem); gap: 1rem 1.5rem; align-items: start; margin-bottom: 0.75rem; }
+.bisdoll { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 1rem; }
+.bisdoll .col { display: flex; flex-direction: column; gap: 0.375rem; min-width: 0; }
+.bslot {
+  display: grid; grid-template-columns: 2.5rem minmax(0, 1fr); gap: 0.625rem; align-items: start; padding: 0.4375rem 0.5rem; min-height: 3.5rem;
+  background: linear-gradient(90deg, rgba(255,255,255,.035), rgba(255,255,255,.01)); border: 1px solid rgba(107, 85, 50, .35); border-radius: 0.375rem;
+}
+.bslot > .dlabel, .bslot > .dname { grid-column: 1 / -1; }
+.bslot .slot { width: 2.5rem; height: 2.5rem; }
+.btext { min-width: 0; }
+.btext .dlabel { display: block; line-height: 1.1; }
+.bslot .ititle { display: flex; align-items: baseline; gap: 0.25rem 0.5rem; flex-wrap: wrap; }
+.bslot .isrc { line-height: 1.35; }
+.bslot .chip { white-space: normal; }
+.bnext { font-size: 0.8125rem; color: var(--muted); margin-top: 0.1875rem; }
+.bnext a { text-decoration: none; }
+.bnext a:hover { text-decoration: underline; }
+.bnext b { font-weight: 700; white-space: nowrap; }
+.chip.have { color: var(--ok); border-color: rgba(63, 220, 90, .35); }
+.bisstats { padding: 0.625rem 0.75rem; background: rgba(0, 0, 0, .3); border: 1px solid rgba(107, 85, 50, .45); border-radius: 0.375rem; }
+.bisstats h3 { margin: 0 0 0.375rem; font: 700 1rem 'Cinzel', serif; color: var(--gold-2); }
+.bisstats h3 small { display: block; font: 500 0.75rem 'Alegreya', serif; color: var(--muted); }
+.bisstats table { width: 100%; border-collapse: collapse; font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+.bisstats th[scope="row"] { text-align: left; font-weight: 500; color: var(--ink); padding: 0.125rem 0.5rem 0.125rem 0; }
+.bisstats td { text-align: right; white-space: nowrap; padding: 0.125rem 0 0.125rem 0.5rem; }
+.bisstats td:last-child { font-size: 0.8125rem; min-width: 3.25rem; }
+.bisstats .sgroup th { text-align: left; padding: 0.5rem 0 0.1875rem; font: 700 0.75rem 'Alegreya SC', serif; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid rgba(107, 85, 50, .35); }
+.bisstats .hint { margin: 0.5rem 0 0; font-size: 0.75rem; }
+@media (max-width: 1020px) { .bisgrid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) { .bisdoll { grid-template-columns: minmax(0, 1fr); } .bisdoll .col + .col { margin-top: 0.375rem; } }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build loot.js: the loot of the WoW: Forever raids, for the Sim tab's raid drop ranking.
+"""Build loot.js: the loot of the WoW: Forever raids, for the Sim tab's best raid gear.
 
 Usage:  python3 -I tools/build-loot.py [cache-dir]
 

@@ -1,14 +1,17 @@
-/* BiSbound's sim engine, for the Sim tab's raid drop ranking.
+/* BiSbound's sim engine, for the Sim tab's best raid gear.
  *
  * It runs WoWSims Forever's own sim (https://github.com/wowsims/forever, open source, MIT): the engine (lib.wasm.gz),
  * its worker (sim_worker.js, which carries Go's wasm_exec.js) and its item database (db.json), loaded from wowsims.com
  * the way wowsims.com loads them itself. The Sim tab puts this script in a frame of its own (srcdoc) with
  * sandbox="allow-scripts" and without allow-same-origin, so all of that runs in an opaque origin: it can't read
  * BiSbound's storage, cookies or guild login. It talks to BiSbound through postMessage only: WoWSims settings, gear and
- * candidate items in; progress and numbers out.
+ * the items to choose from in; progress, the gear set and its stats out.
  *
- * For each candidate it sims the gear with that one item swapped in, all with the same seed and iterations as the gear
- * itself, so the difference to the gear is paired: its ± comes from the per-iteration differences.
+ * It builds the gear set that sims best from your gear, the raids' drops and the guide's pre-raid list: each item is
+ * first simmed in your gear on its own, the best few per slot are kept, and then those are tried in every slot against
+ * the set so far, round after round, until no swap gains (so hit and other caps count). Tier pieces are also tried
+ * together, for their set bonuses. Every sim uses the same seed, so two sims differ by the gear only, and a difference's
+ * ± comes from the per-iteration differences.
  */
 (() => {
   'use strict';
@@ -32,8 +35,8 @@
   addEventListener('message', e => {
     const m = e.data;
     if (e.source !== parent || !m || m.bb !== 'bisbound') return;
-    if (m.op === 'rank') {
-      rank(m).catch(err => post({ op: 'error', job: m.job, message: String((err && err.message) || err) }));
+    if (m.op === 'bis') {
+      bis(m).catch(err => post({ op: 'error', job: m.job, message: String((err && err.message) || err) }));
     } else if (m.op === 'cancel') {
       cancel(m.job);
     }
@@ -75,7 +78,10 @@
       for (const x of list || []) if (x && x[key] != null && !m.has(x[key])) m.set(x[key], x);
       return m;
     };
-    return { items: by(j.items, 'id'), enchants: by(j.enchants, 'effectId'), suffixes: by(j.randomSuffixes, 'id'),
+    // One enchant effect can be listed once per item type (Stamina on boots and on shields): all of them, to see where it fits
+    const kinds = new Map();
+    for (const e of j.enchants || []) if (e && e.effectId != null) kinds.set(e.effectId, [...(kinds.get(e.effectId) || []), e]);
+    return { items: by(j.items, 'id'), enchants: by(j.enchants, 'effectId'), enchantKinds: kinds, suffixes: by(j.randomSuffixes, 'id'),
       consumables: by(j.consumables, 'id'), effects: by(j.spellEffects, 'id'), randProp: j.itemEffectRandPropPoints || [] };
   }
   // A worker made from a blob (a page in an opaque origin can't start one from wowsims.com's URL), which loads
@@ -123,9 +129,10 @@
       };
     });
   }
-  function simJson(json, job) {
+  // msg: the worker's function, raidSimJson or computeStatsJson
+  function call(msg, json, job) {
     return new Promise((resolve, reject) => {
-      queue.push({ json, job, resolve, reject });
+      queue.push({ msg, json, job, resolve, reject });
       pump();
     });
   }
@@ -140,7 +147,7 @@
       const q = queue.shift();
       const id = 'bisbound-' + ++seq;
       wk.job = { id, resolve: q.resolve, reject: q.reject };
-      wk.w.postMessage({ msg: 'raidSimJson', id, inputData: q.json });
+      wk.w.postMessage({ msg: q.msg, id, inputData: q.json });
     }
   }
   function cancel(job) {
@@ -184,26 +191,29 @@
       itemEffectRandPropPoints: db.randProp,
     }, consumablesOf(player.consumables));
   }
-  function request(s, player, gear, iterations, seed) {
-    const spec = x => Object.assign({ id: x.id }, x.randomSuffix ? { randomSuffix: x.randomSuffix } : {}, x.enchant ? { enchant: x.enchant } : {});
+  const spec = x => Object.assign({ id: x.id }, x.randomSuffix ? { randomSuffix: x.randomSuffix } : {}, x.enchant ? { enchant: x.enchant } : {});
+  function raidOf(s, player, gear) {
     const p = Object.assign({}, player, { equipment: { items: gear.map(x => (x ? spec(x) : {})) } });
     p.database = database(gear, p);
+    return {
+      parties: [{ players: [p], buffs: s.partyBuffs || {} }],
+      buffs: s.raidBuffs || {},
+      debuffs: s.debuffs || {},
+      tanks: s.tanks || [],
+      targetDummies: s.targetDummies || 0,
+    };
+  }
+  function request(s, player, gear, iterations, seed) {
     return JSON.stringify({
       requestId: 'bisbound-' + seq,
       type: 'SimTypeIndividual',
-      raid: {
-        parties: [{ players: [p], buffs: s.partyBuffs || {} }],
-        buffs: s.raidBuffs || {},
-        debuffs: s.debuffs || {},
-        tanks: s.tanks || [],
-        targetDummies: s.targetDummies || 0,
-      },
+      raid: raidOf(s, player, gear),
       encounter: s.encounter || {},
       simOptions: { iterations, randomSeed: String(seed), saveAllValues: true },
     });
   }
   function parse(out) {
-    if (!out) throw new Error("WoWSims couldn't read the request. Export your settings from WoWSims again and paste them here; if that doesn't help, WoWSims has changed and BiSbound needs an update.");
+    if (!out || (out.length === 0 && typeof out !== 'string')) throw new Error("WoWSims couldn't read the request. Export your settings from WoWSims again and paste them here; if that doesn't help, WoWSims has changed and BiSbound needs an update.");
     const r = JSON.parse(typeof out === 'string' ? out : new TextDecoder().decode(out));
     if (r.error && r.error.message) throw new Error('WoWSims: ' + r.error.message);
     return r;
@@ -231,56 +241,43 @@
     return Math.sqrt(Math.max(0, (s2 - n * mean * mean) / (n - 1)) / n);
   }
 
-  /* ---------- candidates ---------- */
-  // Whether an enchant can stay on the slot when this item replaces the one there
-  function keepsEnchant(oldId, it) {
-    const old = db.items.get(oldId);
-    if (!old || old.type !== it.type) return false;
-    if (it.type === 13) return (old.handType === 4) === (it.handType === 4) && (old.weaponType === 7) === (it.weaponType === 7) && it.weaponType !== 5;
-    if (it.type === 14) return [1, 2, 3].includes(old.rangedWeaponType) && [1, 2, 3].includes(it.rangedWeaponType);
+  /* ---------- items, slots and enchants ---------- */
+  // WoWSims' slots: 0 head … 9 feet, 10–11 rings, 12–13 trinkets, 14 main hand, 15 off hand, 16 ranged.
+  const ONE_SLOT = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16];
+  const isWeapon = it => !!it && it.type === 13 && it.weaponType !== 5 && it.weaponType !== 7; // not a shield, not held in the off hand
+  const twoHand = id => { const it = id && db.items.get(id); return !!it && it.handType === 4; };
+  // Whether an enchant fits an item: WoWSims' own rule (enchantAppliesToItem in ui/sim/proto/items.ts), for any item type
+  // the effect is listed for.
+  const fits = (effectId, it) => (db.enchantKinds.get(effectId) || []).some(en => fitsKind(en, it));
+  function fitsKind(en, it) {
+    if (!en || !it || ![en.type, ...(en.extraTypes || [])].includes(it.type)) return false;
+    const et = en.enchantType || 0; // 1 two-hand, 2 shield, 4 staff, 5 held in the off hand
+    if (et === 1 && it.handType !== 4) return false;
+    if (et === 4 && it.weaponType !== 8) return false;
+    if (et === 2 && it.weaponType !== 7) return false;
+    if ((et === 5) !== (it.weaponType === 5)) return false;
+    if (it.weaponType === 7 && et !== 2) return false;
+    if (en.type === 14 && ![1, 2, 3].includes(it.rangedWeaponType)) return false;
+    if (it.rangedWeaponType && it.rangedWeaponType !== 5 && en.type !== 14) return false;
     return true;
   }
-  // Where a candidate goes (WoWSims' slots: 0 head … 9 feet, 10–11 rings, 12–13 trinkets, 14 main hand, 15 off hand,
-  // 16 ranged): rings and trinkets in either slot, a one-hander in the off hand too for a dual wielder, a two-hander
-  // in place of both hands. Each placement is the gear with only that changed.
-  function placements(it, base) {
-    const out = [];
-    const worn = n => base[n] && base[n].id;
-    const put = (n, extra = {}) => {
-      const g = base.slice();
-      const old = base[n];
-      g[n] = old && old.enchant && keepsEnchant(old.id, it) ? { id: it.id, enchant: old.enchant } : { id: it.id };
-      if (extra.clear != null) g[extra.clear] = null;
-      out.push({ id: it.id, slot: n, gear: g, note: extra.note || '' });
-    };
+  // Where an item can go: its slot, either ring or trinket slot, or for a weapon 'two' (both hands), 14 and/or 15.
+  function places(it, dual) {
     const t = it.type;
-    if (t >= 1 && t <= 10) {
-      if (worn(t - 1) !== it.id) put(t - 1);
-    } else if (t === 11 || t === 12) {
-      const [a, b] = t === 11 ? [10, 11] : [12, 13];
-      if (worn(a) !== it.id && worn(b) !== it.id) {
-        put(a);
-        put(b);
-      }
-    } else if (t === 13) {
-      if (worn(14) === it.id || worn(15) === it.id) return out;
-      const mh = worn(14) && db.items.get(worn(14)), oh = worn(15) && db.items.get(worn(15));
-      if (it.handType === 4) put(14, { clear: 15 });
-      else if (it.handType === 3) {
-        if (!(mh && mh.handType === 4)) put(15);
-      } else {
-        put(14, mh && mh.handType === 4 ? { note: 'nooh' } : {});
-        const dual = oh && oh.type === 13 && oh.weaponType !== 5 && oh.weaponType !== 7; // an off-hand weapon worn
-        if (it.handType === 2 && dual) put(15);
-      }
-    } else if (t === 14) {
-      if (worn(16) !== it.id) put(16);
-    }
-    return out;
+    if (t >= 1 && t <= 10) return [t - 1];
+    if (t === 11) return [10, 11];
+    if (t === 12) return [12, 13];
+    if (t === 14) return [16];
+    if (t !== 13) return [];
+    if (it.handType === 4) return ['two'];
+    if (it.handType === 1) return [14];
+    if (it.handType === 3) return isWeapon(it) && !dual ? [] : [15];
+    return dual ? [14, 15] : [14];
   }
 
-  /* ---------- a ranking ---------- */
-  async function rank(m) {
+  /* ---------- the best gear set ---------- */
+  const PER_SLOT = 4, PER_PAIR = 5, MAX_ROUNDS = 8;
+  async function bis(m) {
     const job = m.job;
     cancelled.delete(job);
     post({ op: 'progress', job, stage: 'load' });
@@ -290,54 +287,269 @@
     const player = Object.assign({}, s.player || {});
     if (m.race) player.race = m.race;
     const enchanter = [player.profession1, player.profession2].some(p => p === ENCHANTING || p === 'Enchanting');
+
     // your gear; an item WoWSims doesn't know yet is left out (an empty slot), and said so
     const unknownWorn = [];
     const base = Array.from({ length: 17 }, (_, n) => {
       const x = (m.gear || [])[n];
       if (!x || !Number(x.id)) return null;
-      if (!db.items.has(Number(x.id))) {
-        unknownWorn.push(Number(x.id));
-        return null;
-      }
+      if (!db.items.has(Number(x.id))) { unknownWorn.push(Number(x.id)); return null; }
       const enchant = Number(x.enchant) && db.enchants.has(Number(x.enchant)) && (enchanter || (n !== 10 && n !== 11)) ? Number(x.enchant) : 0;
       const suffix = Number(x.randomSuffix) && db.suffixes.has(Number(x.randomSuffix)) ? Number(x.randomSuffix) : 0; // "of the Owl"
       return Object.assign({ id: Number(x.id) }, suffix ? { randomSuffix: suffix } : {}, enchant ? { enchant } : {});
     });
-    const missing = [], tries = [], worn = [], offhand = [];
-    for (const id of new Set((m.candidates || []).map(Number))) {
+    const B = base.map(x => (x ? x.id : 0));
+    const own = new Map(base.filter(Boolean).map(x => [x.id, x]));
+    // the enchants a slot can have: yours there, then the guide's for it (BiSbound sends those), each where it fits
+    const ench = Array.from({ length: 17 }, (_, n) => [base[n] && base[n].enchant, ...((m.enchants || {})[n] || [])]
+      .map(Number).filter(e => e && db.enchants.has(e) && (enchanter || (n !== 10 && n !== 11))));
+    const piece = (n, id) => {
+      if (base[n] && base[n].id === id) return base[n]; // yours, with its random suffix and enchant
+      const it = db.items.get(id), x = { id };
+      const mine = own.get(id); // yours, from the other ring or trinket slot
+      if (mine && mine.randomSuffix) x.randomSuffix = mine.randomSuffix;
+      const e = ench[n].find(e => fits(e, it));
+      if (e) x.enchant = e;
+      return x;
+    };
+    const gearOf = ids => ids.map((id, n) => (id ? piece(n, id) : null));
+
+    // the items to choose from
+    const pool = new Map(), missing = [], random = [];
+    for (const p of m.pool || []) {
+      const id = Number(p && p.id);
+      if (!id || pool.has(id) || own.has(id)) continue;
       const it = db.items.get(id);
       if (!it) { missing.push(id); continue; }
-      const p = placements(it, base);
-      if (p.length) tries.push(...p);
-      else if (base.some(x => x && x.id === id)) worn.push(id); // already in your gear
-      else offhand.push(id); // a held-in-off-hand item or shield, next to a two-hander
+      if (it.factionRestriction && m.faction && it.factionRestriction !== m.faction) continue; // the other faction's
+      if (it.randomSuffixOptions && it.randomSuffixOptions.length) { random.push(id); continue; } // its stats come with a random "of the …"
+      pool.set(id, { it, guideSlot: p.slot || '' });
     }
-    const total = tries.length + 1;
-    let done = 0;
-    post({ op: 'progress', job, stage: 'sim', done, total, workers: workers.filter(w => !w.dead).length });
-    const iterations = Math.max(100, Math.min(20000, Number(m.iterations) || 2000));
+    // a dual wielder: a weapon in your off hand, or one on the guide's off-hand list
+    const dual = isWeapon(db.items.get(B[15])) || [...pool.values()].some(p => p.guideSlot === 'offhand' && isWeapon(p.it));
+
+    const valid = ids => {
+      const seen = new Set();
+      for (const id of ids) {
+        if (!id) continue;
+        if (db.items.get(id).unique) { if (seen.has(id)) return false; seen.add(id); }
+      }
+      if ((ids[10] && ids[10] === ids[11]) || (ids[12] && ids[12] === ids[13])) return false; // two of one ring or trinket: no
+      return !(twoHand(ids[14]) && ids[15]);
+    };
+    const apply = (ids, ch) => {
+      const t = ids.slice();
+      for (const [n, id] of Object.entries(ch)) t[n] = id;
+      if (twoHand(t[14])) t[15] = 0;
+      return t;
+    };
+
+    // sims, cached by gear and iterations; all with one seed
     const seed = Math.max(1, Math.floor(Number(m.seed) || 1));
-    const one = gear => simJson(request(s, player, gear, iterations, seed), job).then(out => {
-      if (cancelled.has(job)) throw new Error('cancelled');
-      return metric(parse(out), m.metric);
-    }).finally(() => {
-      if (!cancelled.has(job)) post({ op: 'progress', job, stage: 'sim', done: ++done, total });
+    const itD = Math.max(100, Math.min(20000, Number(m.iterations) || 1000));
+    const itS = Math.max(150, Math.round(itD / 3)), itF = Math.min(20000, itD * 3);
+    const cache = new Map();
+    let sims = 0, stage = { stage: 'screen', done: 0, total: 0 };
+    const tick = () => { if (!cancelled.has(job)) post(Object.assign({ op: 'progress', job, workers: workers.filter(w => !w.dead).length }, stage)); };
+    const sim = (ids, it) => {
+      const key = ids.join(',') + '@' + it;
+      if (!cache.has(key)) {
+        sims++;
+        cache.set(key, call('raidSimJson', request(s, player, gearOf(ids), it, seed), job).then(out => {
+          if (cancelled.has(job)) throw new Error('cancelled');
+          return metric(parse(out), m.metric);
+        }));
+      }
+      return cache.get(key).finally(() => { stage.done++; tick(); });
+    };
+    const run = async (list, it) => Promise.all(list.map(x => sim(x.ids, it).then(v => { x.v = v; return x; }, err => {
+      if (err.message === 'cancelled') throw err;
+      x.error = err.message;
+      return x;
+    })));
+    const gain = (a, b) => b.avg - a.avg;
+    const beats = (x, ref) => !x.error && gain(ref, x.v) > Math.max(0.1, 2 * (paired(ref.all, x.v.all) || 0));
+
+    // 1. each item in your gear on its own
+    const screen = [], later = [];
+    for (const [id, p] of pool) {
+      for (const at of places(p.it, dual)) {
+        if (at === 'two') screen.push({ id, at: 14, ids: apply(B, { 14: id, 15: 0 }) });
+        else if (at === 15 && (twoHand(B[14]) || !B[14])) later.push(id); // next to a one-hander: below
+        else if (at === 14 && twoHand(B[14])) screen.push({ id, at, ids: apply(B, { 14: id, 15: 0 }) }); // nothing in the off hand yet
+        else if (B[at] !== id) screen.push({ id, at, ids: apply(B, { [at]: id }) });
+      }
+    }
+    stage = { stage: 'screen', done: 0, total: screen.length + 1 + later.length };
+    tick();
+    const [vB] = await Promise.all([sim(B, itS), run(screen, itS)]);
+    if (!(vB.avg > 0)) throw new Error(`WoWSims gives your gear 0 ${String(m.metric || 'dps').toUpperCase()}. Check your WoWSims settings: rotation, talents and fight.`);
+    // off hands, next to the best one-hander you could hold
+    const anchor = screen.filter(x => x.at === 14 && !x.error && !twoHand(x.id)).sort((a, b) => b.v.avg - a.v.avg)[0];
+    const offs = anchor ? later.filter(id => id !== anchor.id || !db.items.get(id).unique).map(id => ({ id, at: 15, ids: apply(B, { 14: anchor.id, 15: id }) })) : [];
+    stage.total = stage.done + offs.length;
+    await run(offs, itS);
+    const tried = screen.concat(offs).filter(x => !x.error);
+    const failed = screen.concat(offs).filter(x => x.error);
+    if (cancelled.has(job)) throw new Error('cancelled');
+
+    // 2. the best few per slot
+    const best = (list, k) => [...new Set(list.sort((a, b) => b.v.avg - a.v.avg).map(x => x.id))].slice(0, k);
+    const lane = {};
+    for (const n of ONE_SLOT) lane[n] = best(tried.filter(x => x.at === n), PER_SLOT);
+    lane.rings = best(tried.filter(x => x.at === 10 || x.at === 11), PER_PAIR);
+    lane.trinkets = best(tried.filter(x => x.at === 12 || x.at === 13), PER_PAIR);
+    lane.two = best(tried.filter(x => x.at === 14 && twoHand(x.id)), PER_SLOT);
+    lane.mh = best(tried.filter(x => x.at === 14 && !twoHand(x.id)), PER_SLOT);
+    lane.oh = best(tried.filter(x => x.at === 15), PER_SLOT);
+    // tier sets: their pieces, each slot's best, yours first
+    const value = new Map();
+    for (const x of tried) if (!value.has(x.id) || x.v.avg > value.get(x.id)) value.set(x.id, x.v.avg);
+    const score = id => (own.has(id) ? 1e12 : value.has(id) ? value.get(id) : -1e12);
+    const sets = new Map();
+    for (const id of [...B.filter(Boolean), ...pool.keys()]) {
+      const it = db.items.get(id);
+      if (!it.setId || !(it.type >= 1 && it.type <= 10)) continue;
+      if (!own.has(id) && !value.has(id)) continue;
+      const n = it.type - 1, bySlot = sets.get(it.setId) || new Map();
+      const cur = bySlot.get(n);
+      if (!cur || score(id) > score(cur)) bySlot.set(n, id);
+      sets.set(it.setId, bySlot);
+    }
+    for (const bySlot of sets.values()) for (const [n, id] of bySlot) if (!own.has(id) && !lane[n].includes(id)) lane[n].push(id);
+
+    // 3. a first set: each slot's best on its own
+    let S = B.slice();
+    for (const n of ONE_SLOT) {
+      const x = tried.filter(y => y.at === n).sort((a, b) => b.v.avg - a.v.avg)[0];
+      if (x && beats(x, vB)) S[n] = x.id;
+    }
+    for (const pair of [[10, 11], [12, 13]]) {
+      const list = tried.filter(y => pair.includes(y.at) && beats(y, vB)).sort((a, b) => b.v.avg - a.v.avg);
+      for (const x of list) {
+        if (S[x.at] !== B[x.at]) continue; // that slot is taken
+        const t = apply(S, { [x.at]: x.id });
+        if (valid(t) && !pair.some(n => S[n] === x.id)) S = t;
+      }
+    }
+    const weap = tried.filter(y => (y.at === 14 || y.at === 15) && beats(y, vB)).sort((a, b) => b.v.avg - a.v.avg)[0];
+    if (weap) {
+      S = apply(S, { 14: weap.ids[14], 15: weap.ids[15] });
+      if (weap.at === 14 && !twoHand(weap.id) && !twoHand(B[14])) { // a better off hand too, with your main hand's
+        const oh = tried.filter(y => y.at === 15 && beats(y, vB) && y.id !== weap.id).sort((a, b) => b.v.avg - a.v.avg)[0];
+        if (oh && valid(apply(S, { 15: oh.id }))) S = apply(S, { 15: oh.id });
+      }
+    }
+    if (!valid(S)) S = B.slice();
+
+    // 4. every slot's few against the set so far, round after round, until no swap gains
+    const moves = S0 => {
+      const out = [], keys = new Set([S0.join(',')]);
+      const add = (ch, kind) => {
+        const ids = apply(S0, ch), key = ids.join(',');
+        if (keys.has(key) || !valid(ids)) return;
+        keys.add(key);
+        out.push({ ch, kind, ids });
+      };
+      for (const n of ONE_SLOT) for (const id of [...lane[n], B[n]]) if (id) add({ [n]: id }, 'one');
+      for (const [pair, ln] of [[[10, 11], lane.rings], [[12, 13], lane.trinkets]]) {
+        for (const id of [...ln, ...pair.map(n => B[n])]) if (id) for (const n of pair) add({ [n]: id }, 'one');
+      }
+      const twos = [...lane.two, twoHand(B[14]) ? B[14] : 0].filter(Boolean);
+      const mhs = [...lane.mh, !twoHand(B[14]) ? B[14] : 0].filter(Boolean);
+      const ohs = [...lane.oh, B[15]].filter(Boolean);
+      for (const id of twos) add({ 14: id, 15: 0 }, 'weapons');
+      if (twoHand(S0[14]) || !S0[14]) {
+        for (const mh of mhs.slice(0, 3)) for (const oh of [0, ...ohs.slice(0, 3)]) add({ 14: mh, 15: oh }, 'weapons');
+      } else {
+        for (const id of mhs) add({ 14: id }, 'weapons');
+        for (const id of ohs) add({ 15: id }, 'weapons');
+        for (const mh of mhs.slice(0, 2)) for (const oh of ohs.slice(0, 2)) add({ 14: mh, 15: oh }, 'weapons');
+      }
+      for (const bySlot of sets.values()) {
+        const pieces = [...bySlot].sort(([a, x], [b, y]) => (S0[b] === y) - (S0[a] === x) || score(y) - score(x));
+        for (let k = 2; k <= pieces.length; k++) add(Object.fromEntries(pieces.slice(0, k)), 'set');
+      }
+      return out;
+    };
+    // From the second round on, a swap that lost more than 2% in the round before is left out: a few changes elsewhere
+    // don't turn that into a gain. Each slot's two best stay, for the next best.
+    const idOf = x => Object.entries(x.ch).map(([n, id]) => `${n}:${id}`).sort().join(',');
+    const spot = x => (x.kind === 'set' ? 'set' : x.kind === 'weapons' ? 'w' : Object.keys(x.ch)[0]);
+    let round = 0, last = null, vS = null, before = null;
+    for (;;) {
+      round++;
+      let list = moves(S);
+      if (before) {
+        const cut = -0.02 * before.v, keep = new Set();
+        const bySpot = new Map();
+        for (const x of list) if (before.gain.has(idOf(x))) bySpot.set(spot(x), [...(bySpot.get(spot(x)) || []), x]);
+        for (const xs of bySpot.values()) xs.sort((a, b) => before.gain.get(idOf(b)) - before.gain.get(idOf(a))).slice(0, 2).forEach(x => keep.add(x));
+        list = list.filter(x => keep.has(x) || !before.gain.has(idOf(x)) || before.gain.get(idOf(x)) >= cut);
+      }
+      stage = { stage: 'round', round, done: 0, total: list.length + 1 };
+      tick();
+      const [v] = await Promise.all([sim(S, itD), run(list, itD)]);
+      vS = v;
+      last = list;
+      before = { v: vS.avg, gain: new Map(list.filter(x => !x.error).map(x => [idOf(x), gain(vS, x.v)])) };
+      const up = list.filter(x => beats(x, vS)).sort((a, b) => b.v.avg - a.v.avg);
+      if (!up.length || round >= MAX_ROUNDS) break;
+      // the best swap, and with it every other gaining swap in other slots; kept if together they're no worse
+      let comb = S.slice(), applied = 0;
+      const used = new Set();
+      for (const x of up) {
+        const slots = Object.keys(x.ch).map(Number).map(n => (n === 14 || n === 15 ? 'w' : n));
+        if (slots.some(n => used.has(n))) continue;
+        const t = apply(comb, x.ch);
+        if (!valid(t)) continue;
+        comb = t;
+        applied++;
+        slots.forEach(n => used.add(n));
+      }
+      if (applied > 1) {
+        stage.total++;
+        const vC = await sim(comb, itD);
+        S = gain(up[0].v, vC) >= -Math.max(0.1, 2 * (paired(up[0].v.all, vC.all) || 0)) ? comb : up[0].ids;
+      } else S = up[0].ids;
+    }
+
+    // 5. the next best per slot: the best swap there against the final set
+    const runners = Array.from({ length: 17 }, () => null);
+    for (let n = 0; n < 17; n++) {
+      if (!S[n]) continue;
+      const alt = last.filter(x => !x.error && x.kind !== 'set' && x.ids[n] && x.ids[n] !== S[n]
+        && (n === 14 ? true : Object.keys(x.ch).length === 1 && Number(Object.keys(x.ch)[0]) === n && (n !== 15 || x.ids[14] === S[14])))
+        .sort((a, b) => b.v.avg - a.v.avg)[0];
+      if (!alt) continue;
+      runners[n] = { id: alt.ids[n], d: gain(vS, alt.v), err: paired(vS.all, alt.v.all) };
+      if (n === 14 && twoHand(alt.ids[14])) runners[n].two = true; // and nothing in the off hand
+      else if (n === 14 && alt.ids[15] && alt.ids[15] !== S[15]) runners[n].with = alt.ids[15]; // with another off hand
+    }
+
+    // 6. your gear and the set again, three times as long, and their stats
+    stage = { stage: 'final', done: 0, total: 4 };
+    tick();
+    const stats = ids => call('computeStatsJson', JSON.stringify({ raid: raidOf(s, player, gearOf(ids)), encounter: s.encounter || {}, skipRotation: true }), job).then(out => {
+      stage.done++;
+      tick();
+      const r = parse(out);
+      if (r.errorResult) throw new Error('WoWSims: ' + r.errorResult);
+      const f = ((((((r.raidStats || {}).parties || [])[0] || {}).players || [])[0]) || {}).finalStats || {};
+      return { s: f.stats || [], p: f.pseudoStats || [] };
     });
-    const b = await one(base);
-    if (!(b.avg > 0)) {
-      throw new Error(`WoWSims gives your gear 0 ${String(m.metric || 'dps').toUpperCase()}. Check your WoWSims settings: rotation, talents and fight.`);
-    }
-    const rows = await Promise.all(tries.map(t => one(t.gear).then(
-      v => ({ id: t.id, slot: t.slot, note: t.note, v: v.avg, delta: v.avg - b.avg, err: paired(b.all, v.all) }),
-      err => (err.message === 'cancelled' ? Promise.reject(err) : { id: t.id, slot: t.slot, note: t.note, error: err.message }),
-    )));
-    // each item at its best place (a ring in the ring slot it helps most)
-    const best = new Map();
-    for (const r of rows) {
-      const o = best.get(r.id);
-      if (!o || (r.delta ?? -Infinity) > (o.delta ?? -Infinity)) best.set(r.id, r);
-    }
-    post({ op: 'result', job, baseline: { v: b.avg, sd: b.sd }, rows: [...best.values()], missing, unknownWorn, worn, offhand, iterations });
+    const [fB, fS, sB, sS] = await Promise.all([sim(B, itF), sim(S, itF), stats(B), stats(S)]);
+
+    const meta = {};
+    const note = id => { const it = id && db.items.get(id); if (it && !meta[id]) meta[id] = [it.name || '', it.icon || '', Number.isInteger(it.quality) ? it.quality : 4]; };
+    S.forEach(note);
+    B.forEach(note);
+    runners.forEach(r => r && (note(r.id), note(r.with)));
+    post({
+      op: 'result', job, set: gearOf(S), twoHand: twoHand(S[14]), runners, meta, v0: fB.avg, v: fS.avg, err: paired(fB.all, fS.all),
+      stats: { base: sB, set: sS }, rounds: round, sims, iterations: itD, final: itF,
+      missing, random, unknownWorn, failed: failed.map(x => x.id), noOff: anchor ? [] : later,
+    });
   }
 
   post({ op: 'loaded' });

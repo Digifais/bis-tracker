@@ -212,9 +212,9 @@ const SIM_SPEC = {
   'shaman/restoration': ['restorationShaman', 'Restoration Shaman'], 'druid/balance': ['balanceDruid', 'Balance Druid'],
   'druid/feralcat': ['feralCatDruid', 'Feral Cat Druid'], 'druid/feralbear': ['feralBearDruid', 'Feral Bear Druid'], 'druid/restoration': ['restorationDruid', 'Restoration Druid'],
 };
-// WoWSims pages that only plan gear: WoWSims doesn't simulate healing yet, so the Sim tab can't rank raid drops for these
+// WoWSims pages that only plan gear: WoWSims doesn't simulate healing yet, so the Sim tab can't find best gear for these
 const SIM_PLANNER = new Set(['paladin/holy', 'priest/healer', 'shaman/restoration', 'druid/restoration']);
-// What each class can wear and wield, for the Sim tab's raid drop ranking, in WoWSims' numbers (proto/common.proto).
+// What each class can wear and wield, for the Sim tab's best raid gear, in WoWSims' numbers (proto/common.proto).
 // armor: the heaviest ArmorType (1 cloth, 2 leather, 3 mail, 4 plate). weapons: WeaponType (1 axe, 2 dagger, 3 fist,
 // 4 mace, 5 held in the off hand, 6 polearm, 7 shield, 8 staff, 9 sword); 'two:N' is the two-handed kind of an axe, mace
 // or sword. ranged: RangedWeaponType (1 bow, 2 crossbow, 3 gun, 4 thrown, 5 wand, 6 idol, 7 libram, 8 totem).
@@ -228,6 +228,28 @@ const SIM_GEAR = {
   mage: { armor: 1, weapons: [2, 5, 8, 9], ranged: [5] },
   warlock: { armor: 1, weapons: [2, 5, 8, 9], ranged: [5] },
   druid: { armor: 2, weapons: [2, 3, 4, 5, 8, 'two:4'], ranged: [6] },
+};
+// The stats WoWSims' character sheet shows for each sim (displayStats in ui/specs/*/*/spec.ts, as of December 2026): the
+// Stat numbers, then the PseudoStat numbers (proto/common.proto). The Sim tab shows the best gear's stats with these.
+const SIM_STATS = {
+  'druid/balance': [[29, 30, 2, 3, 5, 6, 10, 12, 31, 13], [15, 22, 13]],
+  'druid/feralbear': [[29, 39, 2, 1, 0, 14, 27, 28, 38, 22, 35, 33, 34, 32, 36], [12, 14, 20, 4, 27]],
+  'druid/feralcat': [[29, 0, 1, 2, 3, 13, 14, 30, 20], [12, 14, 20, 27]],
+  'druid/restoration': [[29, 30, 2, 3, 13, 4, 5, 31], [15, 22]],
+  'hunter/dps': [[29, 30, 2, 0, 1, 3, 13, 31, 14, 15, 20], [12, 14, 20, 24, 25, 21, 27]],
+  'mage/dps': [[29, 30, 2, 3, 13, 5, 8, 7, 6, 12], [13, 6, 7, 8, 15, 22]],
+  'paladin/holy': [[29, 30, 2, 3, 13, 4, 5, 31], [15, 22]],
+  'paladin/protection': [[29, 39, 30, 27, 28, 38, 2, 0, 5, 9, 1, 14, 24, 22, 32, 33, 34, 35, 36], [12, 14, 20, 13, 15, 16, 4, 5, 27]],
+  'paladin/retribution': [[0, 1, 3, 14, 5, 31, 30, 29, 2, 9, 12], [12, 14, 20, 17, 22, 15, 13, 9, 27]],
+  'priest/dps': [[29, 30, 31, 13, 2, 3, 5, 11, 9, 12], [13, 15, 22, 11, 9]],
+  'priest/healer': [[29, 30, 2, 3, 13, 4, 5, 31], [15, 22]],
+  'rogue/dps': [[29, 2, 1, 0, 14, 20, 12], [12, 14, 28, 29, 20, 27, 13, 15]],
+  'shaman/elemental': [[29, 30, 2, 3, 5, 7, 10, 12, 31], [15, 22, 13]],
+  'shaman/enhancement': [[29, 2, 0, 1, 3, 13, 30, 14, 20, 5, 7, 10, 12], [12, 14, 20, 13, 15, 22, 27]],
+  'shaman/restoration': [[29, 30, 2, 3, 13, 4, 5, 31], [15, 22]],
+  'warlock/dps': [[29, 30, 2, 3, 5, 11, 7, 12, 31], [13, 15, 22]],
+  'warrior/dps': [[29, 2, 0, 1, 14, 20], [12, 14, 28, 29, 20, 27]],
+  'warrior/protection': [[29, 39, 27, 28, 38, 2, 0, 1, 14, 24, 22, 32, 33, 34, 35, 36], [12, 14, 28, 29, 20, 16, 4, 5, 27]],
 };
 // WoWSims' enchant IDs for the enchants the guides recommend, from its database (assets/database/db.json:
 // enchants by itemId / spellId). Regenerate with tools/sim-enchants.py when the guides' enchants change.
