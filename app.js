@@ -1163,7 +1163,6 @@
   const LOOT = typeof RAID_LOOT === 'object' && RAID_LOOT && Array.isArray(RAID_LOOT.items) ? RAID_LOOT : { raids: [], items: [] };
   const LOOT_BY_ID = new Map(LOOT.items.map(e => [e.id, e]));
   const SITE_V = (() => { try { return new URL(document.currentScript.src).searchParams.get('v') || ''; } catch { return ''; } })();
-  const BIS_IT = [[500, 'Quick (500 runs)'], [1000, 'Normal (1,000 runs)'], [3000, 'Precise (3,000 runs)']];
   const BIS_BASES = { // [in the list, in a sentence]; the first is the exact one (random suffixes too)
     export: ['The gear in my WoWSims settings', 'the gear in your WoWSims settings'],
     worn: ['What I wear in the game', 'what you wear in the game'], gear: ['My ticked gear', 'your ticked gear'],
@@ -1211,7 +1210,7 @@
     const c = C, r = readSimSettings(c, text);
     if (r.error) { UI.simsetErr = r.error; render(); return; }
     const old = simSet(c) || {};
-    const rec = { json: JSON.stringify(r.s), at: Date.now(), sum: r.sum, it: old.it || 1000, raids: old.raids || null, base: old.base || 'export' }; // that gear is exact (random suffixes too), as WoWSims sims it
+    const rec = { json: JSON.stringify(r.s), at: Date.now(), sum: r.sum, raids: old.raids || null, base: old.base || 'export' }; // that gear is exact (random suffixes too), as WoWSims sims it
     if (!simStore.set(simSetKey(c), rec)) { UI.simsetErr = "This browser didn't let BiSbound save them (its storage is full or blocked)."; render(); return; }
     UI.simsetErr = '';
     UI.simsetEdit = false;
@@ -1278,7 +1277,7 @@
   const bisBaseKind = (c, rec) => (rec.base === 'worn' && !c.worn ? 'export' : BIS_BASES[rec.base] ? rec.base : 'export');
 
   /* the engine's frame */
-  let BIS = null;    // the search that runs: { key, job, stage, round, done, total, … }, or { key, error } when it failed
+  let BIS = null;    // the search that runs: { key, job, stage, round, batch, of, … }, or { key, error } when it failed
   let engine = null; // { frame, ready, loaded }
   function engineReady() {
     if (engine) return engine.ready;
@@ -1315,8 +1314,12 @@
     if (m.op === 'loaded') { if (e.loaded) e.loaded(); return; }
     if (!BIS || BIS.error || m.job !== BIS.job) return;
     if (m.op === 'progress') {
-      BIS.stage = ['screen', 'round', 'final'].includes(m.stage) ? m.stage : 'load';
-      for (const k of ['done', 'total', 'workers', 'round']) if (Number.isFinite(m[k]) && m[k] >= 0) BIS[k] = m[k];
+      BIS.stage = ['base', 'batch', 'final'].includes(m.stage) ? m.stage : 'load';
+      if (BIS.stage === 'batch') {
+        for (const k of ['round', 'batch', 'of', 'sets']) BIS[k] = Number.isFinite(m[k]) && m[k] >= 0 ? m[k] : 0;
+        BIS.slots = Array.isArray(m.slots) ? m.slots.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < 17).slice(0, 17) : [];
+        BIS.set = typeof m.set === 'string' ? m.set.slice(0, 60) : '';
+      }
       drawBisProgress();
     } else if (m.op === 'result') {
       bisDone(m);
@@ -1334,9 +1337,9 @@
     const kind = bisBaseKind(c, rec), gear = bisBase(c, kind, rec);
     const pool = bisPool(c, rec);
     if (!pool.length) return;
-    const metric = bisMetric(c), it = BIS_IT.some(([n]) => n === rec.it) ? rec.it : 1000;
+    const metric = bisMetric(c);
     const job = `${simKey(c)}#${Date.now()}`;
-    BIS = { key: simKey(c), store: bisKey(c), name: c.name, job, stage: 'load', done: 0, total: 0, t0: Date.now(), base: kind, sig: JSON.stringify(gear), setAt: rec.at, metric, it, n: pool.length };
+    BIS = { key: simKey(c), store: bisKey(c), name: c.name, job, stage: 'load', t0: Date.now(), base: kind, sig: JSON.stringify(gear), setAt: rec.at, metric, n: pool.length };
     render();
     try {
       await engineReady();
@@ -1348,7 +1351,7 @@
     engine.frame.contentWindow.postMessage({
       bb: 'bisbound', op: 'bis', job, settings: r.s, gear, pool, enchants: bisEnchants(c), race: SIM_RACE[c.race] || 0,
       faction: factionOf(c) === 'A' ? 1 : 2, // WoWSims' Faction (proto/common.proto)
-      metric, iterations: it, seed: 1 + Math.floor(Math.random() * 2147483646),
+      metric,
     }, '*');
   }
   function cancelBis() {
@@ -1374,10 +1377,12 @@
     const nums = a => (Array.isArray(a) ? a.slice(0, 64).map(x => num(x) || 0) : []);
     const st = x => ({ s: nums(x && x.s), p: nums(x && x.p) });
     const res = {
-      at: Date.now(), base: r.base, sig: r.sig, setAt: r.setAt, metric: r.metric, it: num(m.iterations) || r.it, final: num(m.final),
-      v0: num(m.v0), v: num(m.v), e: num(m.err), set, two: !!m.twoHand, runners, meta, suffixes, rounds: num(m.rounds), sims: num(m.sims), n: r.n,
+      at: Date.now(), base: r.base, sig: r.sig, setAt: r.setAt, metric: r.metric,
+      v0: num(m.v0), v: num(m.v), e: num(m.err), set, two: !!m.twoHand, runners, meta, suffixes, n: r.n,
+      // how WoWSims found it: its Batches, and its Simulate's seed and precision for the two numbers
+      rounds: num(m.rounds), batches: num(m.batches), runs: num(m.iterations), seed: num(m.seed), target: num(m.target),
       stats: { base: st(m.stats && m.stats.base), set: st(m.stats && m.stats.set) },
-      missing: ids(m.missing), random: ids(m.random), unknown: ids(m.unknownWorn), failed: ids(m.failed), noOff: ids(m.noOff),
+      missing: ids(m.missing), random: ids(m.random), unknown: ids(m.unknownWorn), failed: ids(m.failed),
     };
     if (simStore.set(r.store, res)) bisMem.delete(r.key); else bisMem.set(r.key, res);
     BIS = null;
@@ -1386,15 +1391,20 @@
   }
   function bisProgressText(r) {
     const s = Math.round((Date.now() - r.t0) / 1000), took = ` · ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-    if (r.stage === 'screen') return `Trying each item in your gear: ${r.done} of ${r.total}${r.workers ? ` on ${plural(r.workers, 'thread')}` : ''}${took}`;
-    if (r.stage === 'round') return `Combining the best, round ${r.round || 1}: ${r.done} of ${r.total}${took}`;
-    if (r.stage === 'final') return `Checking the set and its stats${took}`;
+    if (r.stage === 'base') return `Simming your gear, as WoWSims' Simulate does${took}`;
+    if (r.stage === 'batch') {
+      const what = r.set ? `the ${r.set} pieces together` : (r.slots || []).map(n => simSlotName(C, n)).join(' and ');
+      return `WoWSims Batch ${r.batch} of ${r.of}${r.round > 1 ? `, round ${r.round}` : ''}: ${what}${r.sets ? `, ${plural(r.sets, 'gear set')}` : ''}${took}`;
+    }
+    if (r.stage === 'final') return `Simming the set and its stats${took}`;
     return "Starting WoWSims' engine…";
   }
+  // within a round of Batches: a round goes through every slot once
+  const bisPct = r => (r.stage === 'final' ? 100 : r.stage === 'batch' && r.of ? Math.round((100 * (r.batch - 1)) / r.of) : 0);
   function drawBisProgress() {
     const el = app.querySelector('.rankprog');
     if (!el || !BIS || BIS.error) return;
-    const pct = BIS.total ? Math.round((100 * BIS.done) / BIS.total) : 0;
+    const pct = bisPct(BIS);
     el.querySelector('.rankbar').setAttribute('aria-valuenow', pct);
     el.querySelector('.rankbar i').style.width = `${pct}%`;
     el.querySelector('.rankprog-text').textContent = bisProgressText(BIS);
@@ -1403,7 +1413,6 @@
     const rec = simSet(C);
     if (!rec) return;
     if (t.dataset.bis === 'base' && BIS_BASES[t.value]) rec.base = t.value;
-    if (t.dataset.bis === 'it') rec.it = Number(t.value) || 1000;
     simStore.set(simSetKey(C), rec);
     render();
   }
@@ -1431,7 +1440,7 @@
         + bisResults(c, rec);
     }
     return `<section class="simrank" aria-labelledby="simrank-h">${head}
-      <p class="hint">Builds the gear set with the most ${M} from your own gear, the drops from ${raids} that you can use, and the guide's pre-raid list for ${esc(specLabel(c.cls, c.spec))}. It's WoWSims' own engine, run in this browser, so you don't have to wait for the guides.</p>
+      <p class="hint">Builds the gear set with the most ${M} from your own gear, the drops from ${raids} that you can use, and the guide's pre-raid list for ${esc(specLabel(c.cls, c.spec))}. Every choice is made by WoWSims' own Batch, run in this browser, so you don't have to wait for the guides.</p>
       ${body}
     </section>`;
   }
@@ -1461,17 +1470,16 @@
       <div class="rankopts">
         <label>Start from <select data-bis="base"${dis}>${Object.entries(BIS_BASES).filter(([k]) => k !== 'worn' || c.worn)
           .map(([k, [label]]) => `<option value="${k}"${k === base ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select></label>
-        <label>Precision <select data-bis="it"${dis}>${BIS_IT.map(([v, label]) => `<option value="${v}"${v === (rec.it || 1000) ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
         <span class="rankraids">${LOOT.raids.map(r => `<button class="toggle" data-act="bisraid" data-raid="${esc(r.key)}" aria-pressed="${on.includes(r.key)}"${dis}><span class="check ${on.includes(r.key) ? 'on' : ''}">✓</span> ${esc(r.name)}</button>`).join('')}</span>
       </div>
       ${running ? '' : `<div class="rankopts">
         <button class="btn" data-act="bisrun"${other || !n ? ' disabled' : ''}>${readBis(c) ? 'Find it again' : 'Find my best gear'}</button>
-        <span class="hint">${plural(n, 'item')} to choose from. Takes a minute or a few.</span>
+        <span class="hint">${plural(n, 'item')} to choose from. Takes several minutes.</span>
         ${other ? `<span class="hint">Busy with ${esc(other.name)}'s gear.</span>` : ''}
       </div>`}`;
   }
   function bisProgress(r) {
-    const pct = r.total ? Math.round((100 * r.done) / r.total) : 0;
+    const pct = bisPct(r);
     return `<div class="rankprog" role="status">
         <div class="rankbar" role="progressbar" aria-label="Finding your best gear" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></div>
         <span class="rankprog-text">${esc(bisProgressText(r))}</span>
@@ -1509,6 +1517,7 @@
     if (pre) return `<span class="chip">Pre-raid list</span><span>${sourceHTML(pre)}</span>`;
     return own ? '<span>Your gear</span>' : '';
   }
+  const Z95 = 1.96; // WoWSims' rounds.Z95: its Batch ties a row with the gear it started from within this many paired standard errors
   const fmtN = x => (Math.abs(x) >= 100 ? Math.round(x).toLocaleString('en') : x.toFixed(1));
   const signed = x => `${x >= 0 ? '+' : '−'}${fmtN(Math.abs(x))}`;
   function bisSlot(c, res, n, base, owned) {
@@ -1519,9 +1528,9 @@
     const r = res.runners[n], M = res.metric === 'tps' ? 'TPS' : 'DPS';
     let next = '';
     if (r && r.d != null) {
-      const ri = bisItem(res, r.id, r.rs), m2 = r.e != null ? 2 * r.e : 0;
+      const ri = bisItem(res, r.id, r.rs), m2 = r.e != null ? Z95 * r.e : 0;
       const extra = r.two ? ' (a two-hander)' : r.with ? ` with ${esc(bisItem(res, r.with, r.withRs).name)}` : '';
-      // within the margin, the sims can't tell the two apart: the search keeps an item only for a real gain
+      // within the margin, WoWSims' Batch shows the two as tied with each other
       const by = Math.abs(r.d) < 0.05 ? `<b class="same">the same in the sim</b>`
         : Math.abs(r.d) <= m2 ? `<b class="same">about the same (${signed(r.d)} ±${fmtN(m2)} ${M})</b>` : `<b class="${r.d > 0 ? 'up' : 'down'}">${signed(r.d)} ${M}</b>`;
       next = `<div class="bnext">Next best: <a class="q${ri.q}" href="${ri.href}" target="_blank" rel="noopener">${esc(ri.name)}</a>${extra}, ${by}</div>`;
@@ -1607,8 +1616,9 @@
     const names = list => list.slice(0, 6).map(id => esc(bisItem(res, id).name)).join(', ') + (list.length > 6 ? ` and ${list.length - 6} more` : '');
     const same = res.set.every((x, n) => (x ? x.id : 0) === (base[n] ? base[n].id : 0));
     return `<div class="rankres">
-      <p class="rank-sum"><b class="bis-v">${res.v != null ? fmtN(res.v) : '?'} ${M}</b>${d != null ? ` <span class="${d > 0 ? 'up' : 'same'}">${signed(d)}${res.v0 ? ` (${d >= 0 ? '+' : '−'}${Math.abs((100 * d) / res.v0).toFixed(1)}%)` : ''}</span> over ${esc(from)} (${fmtN(res.v0)} ${M}${res.e != null ? `, ±${fmtN(2 * res.e)}` : ''})` : ''}.
-        Found ${ago(res.at)}: ${res.rounds ? `${plural(res.rounds, 'round')}, ` : ''}${Number(res.sims || 0).toLocaleString('en')} sims of ${Number(res.it || 0).toLocaleString('en')} runs, the total checked with ${Number(res.final || 0).toLocaleString('en')}.${changed ? ` <b class="warn">${esc(from[0].toUpperCase() + from.slice(1))} changed since: find it again.</b>` : ''}${stale ? ' <b class="warn">Your WoWSims settings changed since: find it again.</b>' : ''}</p>
+      <p class="rank-sum"><b class="bis-v">${res.v != null ? fmtN(res.v) : '?'} ${M}</b>${d != null ? ` <span class="${d > 0 ? 'up' : 'same'}">${signed(d)}${res.v0 ? ` (${d >= 0 ? '+' : '−'}${Math.abs((100 * d) / res.v0).toFixed(1)}%)` : ''}</span> over ${esc(from)} (${fmtN(res.v0)} ${M}${res.e != null ? `, ±${fmtN(Z95 * res.e)}` : ''})` : ''}.
+        Found ${ago(res.at)}${res.batches ? ` with ${res.batches} WoWSims ${res.batches === 1 ? 'Batch' : 'Batches'} in ${plural(res.rounds || 1, 'round')} (${Number(res.runs || 0).toLocaleString('en')} runs)` : ''}.${changed ? ` <b class="warn">${esc(from[0].toUpperCase() + from.slice(1))} changed since: find it again.</b>` : ''}${stale ? ' <b class="warn">Your WoWSims settings changed since: find it again.</b>' : ''}${res.seed ? '' : ' <b class="warn">Found by an older BiSbound: find it again for WoWSims\' own Batch.</b>'}</p>
+      ${res.seed ? `<p class="hint">Both ${M} numbers are WoWSims' Simulate, at its standard precision (±${res.target || 0.1}%) with RNG seed <b>${res.seed}</b>. To see them in WoWSims: load this gear in the sim below, enter ${res.seed} under ⚙ → Fixed RNG seed, and click Simulate. With the settings you exported to BiSbound, and ${esc((RACES[c.race] || {}).name || 'your race')} as the race, it shows the same ${res.v != null ? res.v.toFixed(2) : '?'} ${M}${res.v0 != null ? ` (and ${res.v0.toFixed(2)} for ${esc(from)})` : ''}. Set the seed back to 0 afterwards, WoWSims' usual new seed per click.</p>` : ''}
       ${same ? `<p class="hint">Nothing from the raids or the pre-raid list beats ${esc(from)}.</p>` : ''}
       ${bare >= 3 ? `<p class="warn">${plural(bare, 'slot')} of ${esc(from)} ${bare === 1 ? 'is' : 'are'} empty, so anything for ${bare === 1 ? 'it' : 'them'} looks like a big gain. Tick your gear on the Character tab, or start from the gear in your WoWSims settings.</p>` : ''}
       <div class="row"><button class="btn" data-act="bisload">Load this gear in the sim below</button></div>
@@ -1616,11 +1626,10 @@
         <div class="bisdoll">${BIS_COLS.map(col => `<div class="col">${col.map(n => bisSlot(c, res, n, base, owned)).join('')}</div>`).join('')}</div>
         ${bisStats(c, res)}
       </div>
-      <p class="hint">“Next best” is the best other item for that slot with the rest of this gear: what you lose without it. An item with a random enchantment (“of the Owl”) is shown with the one that sims best, out of the few your stats make best.</p>
+      <p class="hint">Each slot's items went into a WoWSims Batch against the rest of this gear (both hands together, and a tier set's pieces together), round after round, until a whole round kept the gear. “Next best” is the best other item in that slot's last Batch: what you lose without it. An item with a random enchantment (“of the Owl”) went in once per enchantment; the one shown sims best.</p>
       ${res.failed && res.failed.length ? `<p class="hint">Couldn't be simmed: ${names(res.failed)}.</p>` : ''}
       ${res.missing && res.missing.length ? `<p class="hint">Not in WoWSims' database yet, so left out: ${names(res.missing)}.</p>` : ''}
       ${res.random && res.random.length ? `<p class="hint">Left out, because WoWSims doesn't know their random enchantments (“of the Owl”) yet: ${names(res.random)}.</p>` : ''}
-      ${res.noOff && res.noOff.length ? `<p class="hint">Left out, because there's no one-hander to hold with them: ${names(res.noOff)}.</p>` : ''}
       ${res.unknown && res.unknown.length ? `<p class="hint">WoWSims doesn't know ${names(res.unknown)} from your gear yet, so ${res.unknown.length === 1 ? 'that slot was' : 'those slots were'} simmed empty.</p>` : ''}
     </div>`;
   }

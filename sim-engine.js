@@ -7,12 +7,16 @@
  * BiSbound's storage, cookies or guild login. It talks to BiSbound through postMessage only: WoWSims settings, gear and
  * the items to choose from in; progress, the gear set and its stats out.
  *
- * It builds the gear set that sims best from your gear, the raids' drops and the guide's pre-raid list: each item is
- * first simmed in your gear on its own, the best few per slot are kept, and then those are tried in every slot against
- * the set so far, round after round, until no swap gains (so hit and other caps count). Tier pieces are also tried
- * together, for their set bonuses. An item with random suffixes ("of the Owl") is tried with the few suffixes worth most
- * to you, from what each stat adds to your gear in the sim. Every sim uses the same seed, so two sims differ by the gear
- * only, and a difference's ± comes from the per-iteration differences.
+ * It builds the gear set that sims best from your gear, the raids' drops and the guide's pre-raid list, and every choice
+ * in it is made by WoWSims' Batch: the ranking wowsims.com's Batch tab runs, in WoWSims' own engine (bulkRankingOpen,
+ * bulkRankingDecide and bulkRankingClose). BiSbound runs the blocks of iterations that ranking asks for on its workers,
+ * as wowsims.com's own Batch runner does (ui/sim/wasm/bulk_sim/index.ts), so a Batch here ranks exactly as there.
+ * Starting from your gear, each slot's items go into a Batch against the set so far (both hands together, and a tier
+ * set's pieces together for their bonuses), and the Batch's top row goes in when it sims higher than the set. That
+ * repeats until a whole round of Batches keeps the set. An item with random suffixes ("of the Owl") goes in once per
+ * suffix. As on wowsims.com, a Batch's seed comes from its gear sets, so the same settings and items give the same set.
+ * Your gear and the set are then simmed as WoWSims' Simulate button sims them: its default precision (Target ±0.1 %)
+ * and one seed from your settings. With that seed as WoWSims' fixed RNG seed, Simulate there shows the same numbers.
  */
 (() => {
   'use strict';
@@ -28,6 +32,12 @@
   // Items the sim reads for a party buff or a debuff (Darkspear, Armor Shatter, Puncture Armor: ui/sim/proto/buff_items.ts)
   const BUFF_ITEMS = [12802, 12798, 13204, 13286, 9485];
   const ENCHANTING = 3; // Profession.Enchanting: only an enchanter keeps ring enchants
+  // WoWSims' default precision: Simulate's Target ± (ROUND_DEFAULT_TARGET_ERROR_PCT), on the role's number
+  const TARGET_PCT = 0.1;
+  const PRECISION_METRIC = { dps: 'PrecisionMetricDps', hps: 'PrecisionMetricHps', tps: 'PrecisionMetricTps' };
+  const BLOCK = 100; // ROUND_BLOCK_ITERATIONS: a lane's block k runs iterations 100·k to 100·k + 99, at the seed + 100·k
+  const READ_ERROR = "WoWSims couldn't read the request. Export your settings from WoWSims again and paste them here; if that doesn't help, WoWSims has changed and BiSbound needs an update.";
+  const STOPPED = 'The WoWSims engine stopped. Reload the page to try again.';
 
   const post = m => parent.postMessage(Object.assign({ bb: 'simengine' }, m), '*');
   let db = null, workers = [], booting = null, seq = 0;
@@ -46,11 +56,13 @@
   /* ---------- the engine ---------- */
   function boot() {
     return (booting ||= (async () => {
-      if (typeof WebAssembly === 'undefined' || typeof DecompressionStream === 'undefined' || typeof Worker === 'undefined') {
+      if (typeof WebAssembly === 'undefined' || typeof DecompressionStream === 'undefined' || typeof Worker === 'undefined' || typeof BigInt === 'undefined') {
         throw new Error('This browser is too old for the WoWSims engine. Try a current Chrome, Edge, Firefox or Safari.');
       }
-      const [module, data] = await Promise.all([loadModule(), loadDb()]);
+      const [bytes, data] = await Promise.all([loadEngine(), loadDb()]);
       db = data;
+      const module = await WebAssembly.compile(bytes);
+      readSchema(bytes);
       // a core left for the page; each worker holds its own copy of the engine, so fewer on a small phone
       const n = Math.max(1, Math.min(navigator.deviceMemory && navigator.deviceMemory <= 4 ? 2 : 6, (navigator.hardwareConcurrency || 2) - 1));
       const started = await Promise.allSettled(Array.from({ length: n }, () => startWorker(module)));
@@ -61,14 +73,13 @@
       throw err;
     }));
   }
-  async function loadModule() {
+  async function loadEngine() {
     const r = await fetch(WASM_URL);
     if (!r.ok) throw new Error(`Couldn't load the WoWSims engine (HTTP ${r.status}).`);
     const buf = new Uint8Array(await r.arrayBuffer());
     // gzipped on wowsims.com (the raw module is over Cloudflare's file size limit); sniffed, as wowsims.com does
     const gz = buf[0] === 0x1f && buf[1] === 0x8b;
-    const bytes = gz ? await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer() : buf;
-    return WebAssembly.compile(bytes);
+    return gz ? new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()) : buf;
   }
   async function loadDb() {
     const r = await fetch(DB_URL);
@@ -97,7 +108,7 @@
         reject(err);
         return;
       }
-      const wk = { w, job: null, dead: false };
+      const wk = { w, job: null, dead: false, own: [] };
       const timer = setTimeout(() => reject(new Error('The WoWSims engine took too long to start.')), 120000);
       w.onmessage = ({ data }) => {
         if (!data) return;
@@ -130,34 +141,383 @@
       };
     });
   }
-  // msg: the worker's function, raidSimJson or computeStatsJson
-  function call(msg, json, job) {
+  // msg: the worker's function, as raidSimJson (JSON in and out) or raidSim (protobuf bytes in and out). `at` sends it to
+  // one worker, ahead of the shared queue: a Batch's ranking session lives in the worker that opened it. `tag` marks a
+  // Batch's blocks, so the ones a lane no longer needs can be taken out of the queue.
+  function call(msg, data, job, at, tag) {
     return new Promise((resolve, reject) => {
-      queue.push({ msg, json, job, resolve, reject });
+      const q = { msg, data, job, tag, resolve, reject };
+      if (at == null) queue.push(q);
+      else if (!workers[at] || workers[at].dead) return reject(new Error(STOPPED));
+      else workers[at].own.push(q);
       pump();
     });
   }
   function pump() {
-    const alive = workers.filter(wk => !wk.dead);
-    if (!alive.length) {
-      while (queue.length) queue.shift().reject(new Error('The WoWSims engine stopped. Reload the page to try again.'));
+    for (const wk of workers) {
+      if (wk.dead) while (wk.own.length) wk.own.shift().reject(new Error(STOPPED));
+    }
+    if (!workers.some(wk => !wk.dead)) {
+      while (queue.length) queue.shift().reject(new Error(STOPPED));
       return;
     }
-    for (const wk of alive) {
-      if (wk.job || !queue.length) continue;
-      const q = queue.shift();
+    for (const wk of workers) {
+      if (wk.dead || wk.job) continue;
+      const q = wk.own.shift() || queue.shift();
+      if (!q) continue;
       const id = 'bisbound-' + ++seq;
       wk.job = { id, resolve: q.resolve, reject: q.reject };
-      wk.w.postMessage({ msg: q.msg, id, inputData: q.json });
+      wk.w.postMessage({ msg: q.msg, id, inputData: q.data });
+    }
+  }
+  function unqueue(test, why) {
+    for (const list of [queue, ...workers.map(wk => wk.own)]) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (!test(list[i])) continue;
+        list[i].reject(new Error(why));
+        list.splice(i, 1);
+      }
     }
   }
   function cancel(job) {
     cancelled.add(job);
-    for (let i = queue.length - 1; i >= 0; i--) {
-      if (queue[i].job !== job) continue;
-      queue[i].reject(new Error('cancelled'));
-      queue.splice(i, 1);
+    unqueue(q => q.job === job, 'cancelled');
+  }
+
+  /* ---------- WoWSims' messages, read from its engine ---------- */
+  // Batch's ranking session and the presims take WoWSims' messages as protobuf bytes, not JSON. Go's protobuf code keeps
+  // each .proto file's descriptor (a FileDescriptorProto) in the engine, so BiSbound reads the messages' fields from the
+  // engine it runs, and what it sends always matches that engine. Messages go in as WoWSims' JSON (protojson, the form of
+  // the settings export) and come out in it.
+  const types = new Map(), enums = new Map();
+  const utf8 = new TextEncoder(), text = new TextDecoder();
+  class Rd {
+    constructor(b) {
+      this.b = b;
+      this.p = 0;
+      this.v = new DataView(b.buffer, b.byteOffset, b.byteLength);
     }
+    more() { return this.p < this.b.length; }
+    varint() {
+      let x = 0, m = 1, c;
+      do {
+        if (this.p >= this.b.length) throw new Error('truncated');
+        c = this.b[this.p++];
+        x += (c & 127) * m;
+        m *= 128;
+      } while (c & 128);
+      return x;
+    }
+    big() {
+      let x = 0n, s = 0n, c;
+      do {
+        if (this.p >= this.b.length) throw new Error('truncated');
+        c = this.b[this.p++];
+        x |= BigInt(c & 127) << s;
+        s += 7n;
+      } while (c & 128);
+      return x;
+    }
+    bytes() {
+      const n = this.varint();
+      if (this.p + n > this.b.length) throw new Error('truncated');
+      this.p += n;
+      return this.b.subarray(this.p - n, this.p);
+    }
+    fixed(n) {
+      if (this.p + n > this.b.length) throw new Error('truncated');
+      this.p += n;
+      return this.p - n;
+    }
+    skip(wt) {
+      if (wt === 0) this.varint();
+      else if (wt === 1) this.fixed(8);
+      else if (wt === 2) this.bytes();
+      else if (wt === 5) this.fixed(4);
+      else throw new Error('wire type ' + wt);
+    }
+  }
+  const fieldsIn = (b, read) => {
+    const r = new Rd(b);
+    while (r.more()) {
+      const t = r.varint(), wt = t & 7;
+      if (wt === 2) read(Math.floor(t / 8), r.bytes());
+      else if (wt === 0) read(Math.floor(t / 8), r.varint());
+      else r.skip(wt);
+    }
+  };
+  // descriptor.proto's DescriptorProto, FieldDescriptorProto and EnumDescriptorProto, the parts a message's fields need
+  function messageDesc(b) {
+    const m = { name: '', fields: [], nested: [], enums: [], mapEntry: false };
+    fieldsIn(b, (n, v) => {
+      if (n === 1) m.name = text.decode(v);
+      else if (n === 2) m.fields.push(fieldDesc(v));
+      else if (n === 3) m.nested.push(messageDesc(v));
+      else if (n === 4) m.enums.push(enumDesc(v));
+      else if (n === 7) fieldsIn(v, (k, x) => { if (k === 7) m.mapEntry = !!x; });
+    });
+    return m;
+  }
+  function fieldDesc(b) {
+    const f = { name: '', number: 0, label: 1, type: 0, typeName: '', json: '' };
+    fieldsIn(b, (n, v) => {
+      if (n === 1) f.name = text.decode(v);
+      else if (n === 3) f.number = v;
+      else if (n === 4) f.label = v;
+      else if (n === 5) f.type = v;
+      else if (n === 6) f.typeName = text.decode(v);
+      else if (n === 10) f.json = text.decode(v);
+    });
+    if (!f.json) f.json = f.name.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
+    return f;
+  }
+  function enumDesc(b) {
+    const e = { name: '', values: [] };
+    fieldsIn(b, (n, v) => {
+      if (n === 1) e.name = text.decode(v);
+      else if (n === 2) {
+        const x = { name: '', number: 0 };
+        fieldsIn(v, (k, y) => { if (k === 1) x.name = text.decode(y); else if (k === 2) x.number = y; });
+        e.values.push(x);
+      }
+    });
+    return e;
+  }
+  // A file's descriptor starts with its name ("api.proto") and runs until its syntax ("proto3"), its last field; what
+  // follows in the engine is something else, so a field that can't come next ends it too.
+  function fileDesc(b, at) {
+    const r = new Rd(b.subarray(at));
+    const f = { name: '', pkg: '', msgs: [], enums: [] };
+    let last = 0;
+    while (r.more()) {
+      const p = r.p, t = r.varint(), wt = t & 7, n = Math.floor(t / 8);
+      if (n < last || n < 1 || n > 12 || ((n <= 9 || n === 12) && wt !== 2) || ((n === 10 || n === 11) && wt !== 0 && wt !== 2)) {
+        r.p = p;
+        break;
+      }
+      last = n;
+      const v = wt === 2 ? r.bytes() : r.varint();
+      if (n === 1) f.name = text.decode(v);
+      else if (n === 2) f.pkg = text.decode(v);
+      else if (n === 4) f.msgs.push(messageDesc(v));
+      else if (n === 5) f.enums.push(enumDesc(v));
+      else if (n === 12) break;
+    }
+    return f;
+  }
+  function readSchema(bytes) {
+    const files = new Map(), dot = 0x2e;
+    const next = new Set([0x12, 0x1a, 0x22, 0x2a, 0x32, 0x3a, 0x42, 0x62]); // the package, or the fields after it
+    for (let i = 0; i + 9 < bytes.length; i++) {
+      if (bytes[i] !== 0x0a) continue;
+      const len = bytes[i + 1], end = i + 2 + len;
+      if (len < 7 || len > 120 || end >= bytes.length || !next.has(bytes[end])) continue;
+      if (bytes[end - 6] !== dot || bytes[end - 5] !== 0x70 || bytes[end - 4] !== 0x72 || bytes[end - 3] !== 0x6f || bytes[end - 2] !== 0x74 || bytes[end - 1] !== 0x6f) continue; // ".proto"
+      try {
+        const f = fileDesc(bytes, i), size = f.msgs.length + f.enums.length, had = files.get(f.name);
+        if (size && (!had || size > had.msgs.length + had.enums.length)) files.set(f.name, f);
+      } catch { /* not a descriptor after all */ }
+    }
+    const addEnum = (prefix, e) => enums.set(`${prefix}.${e.name}`, {
+      byName: new Map(e.values.map(v => [v.name, v.number])), byNum: new Map(e.values.map(v => [v.number, v.name])),
+    });
+    const add = (prefix, m) => {
+      const full = `${prefix}.${m.name}`, t = { fields: m.fields, byNum: new Map(), byKey: new Map(), mapEntry: m.mapEntry };
+      for (const f of m.fields) {
+        t.byNum.set(f.number, f);
+        t.byKey.set(f.json, f);
+        t.byKey.set(f.name, f);
+      }
+      types.set(full, t);
+      m.nested.forEach(x => add(full, x));
+      m.enums.forEach(x => addEnum(full, x));
+    };
+    for (const f of files.values()) {
+      const prefix = f.pkg ? '.' + f.pkg : '';
+      f.msgs.forEach(m => add(prefix, m));
+      f.enums.forEach(e => addEnum(prefix, e));
+    }
+    for (const t of ['RaidSimRequest', 'RaidSimResult', 'BulkRankingOpenRequest', 'BulkRankingDecideResult', 'PresimResolveResult']) {
+      if (!types.has('.proto.' + t)) throw new Error(`WoWSims' engine has changed (no ${t} in it), and BiSbound needs an update.`);
+    }
+  }
+
+  // protobuf's wire type by field type (descriptor.proto's TYPE_DOUBLE = 1 … TYPE_SINT64 = 18)
+  const WIRE = [0, 1, 5, 0, 0, 0, 1, 5, 0, 2, 3, 2, 2, 0, 0, 5, 1, 0, 0];
+  const packable = t => t !== 9 && t !== 10 && t !== 11 && t !== 12;
+  class Wr {
+    constructor() {
+      this.b = new Uint8Array(512);
+      this.p = 0;
+    }
+    room(n) {
+      if (this.p + n <= this.b.length) return;
+      const b = new Uint8Array(Math.max(this.b.length * 2, this.p + n));
+      b.set(this.b.subarray(0, this.p));
+      this.b = b;
+    }
+    byte(x) {
+      this.room(1);
+      this.b[this.p++] = x;
+    }
+    varint(x) {
+      if (typeof x === 'bigint' || x < 0 || x > Number.MAX_SAFE_INTEGER) {
+        let v = BigInt.asUintN(64, BigInt(x));
+        while (v > 127n) {
+          this.byte(Number(v & 127n) | 128);
+          v >>= 7n;
+        }
+        this.byte(Number(v));
+        return;
+      }
+      while (x > 127) {
+        this.byte((x % 128) | 128);
+        x = Math.floor(x / 128);
+      }
+      this.byte(x);
+    }
+    raw(u) {
+      this.room(u.length);
+      this.b.set(u, this.p);
+      this.p += u.length;
+    }
+    fixed(n, set) {
+      this.room(n);
+      set(new DataView(this.b.buffer, this.p, n));
+      this.p += n;
+    }
+    done() { return this.b.slice(0, this.p); }
+  }
+  const real = v => (v === 'NaN' ? NaN : v === 'Infinity' ? Infinity : v === '-Infinity' ? -Infinity : Number(v));
+  function enumNumber(type, v) {
+    if (typeof v === 'number') return v;
+    const n = enums.has(type) ? enums.get(type).byName.get(v) : undefined;
+    if (n !== undefined) return n;
+    if (/^-?\d+$/.test(String(v))) return Number(v);
+    throw new Error(`WoWSims doesn't know ${v}. ${READ_ERROR}`);
+  }
+  // a message as protobuf bytes, from WoWSims' JSON form of it; type as '.proto.RaidSimRequest'
+  function enc(type, obj) {
+    const w = new Wr();
+    put(w, type, obj);
+    return w.done();
+  }
+  function put(w, type, obj) {
+    const t = types.get(type);
+    if (!t) throw new Error(`WoWSims' engine has changed (no ${type.slice(1)} in it), and BiSbound needs an update.`);
+    for (const [k, v] of Object.entries(obj || {})) {
+      if (v == null) continue;
+      const f = t.byKey.get(k);
+      if (!f) throw new Error(`WoWSims doesn't know ${type.slice(7)}.${k}. ${READ_ERROR}`);
+      const sub = f.type === 11 && types.get(f.typeName);
+      if (sub && sub.mapEntry) {
+        for (const [mk, mv] of Object.entries(v)) nested(w, f.number, s => { one(s, sub.byNum.get(1), mk); one(s, sub.byNum.get(2), mv); });
+      } else if (f.label === 3) {
+        if (!Array.isArray(v)) throw new Error(READ_ERROR);
+        if (!packable(f.type)) v.forEach(x => one(w, f, x));
+        else if (v.length) nested(w, f.number, s => v.forEach(x => scalar(s, f, x)));
+      } else one(w, f, v);
+    }
+  }
+  function nested(w, number, fill) {
+    const s = new Wr();
+    fill(s);
+    w.varint(number * 8 + 2);
+    w.varint(s.p);
+    w.raw(s.b.subarray(0, s.p));
+  }
+  function one(w, f, v) {
+    if (f.type === 11) return nested(w, f.number, s => put(s, f.typeName, v));
+    if (f.type === 9 || f.type === 12) {
+      const u = f.type === 9 ? utf8.encode(String(v)) : Uint8Array.from(atob(v), c => c.charCodeAt(0));
+      w.varint(f.number * 8 + 2);
+      w.varint(u.length);
+      w.raw(u);
+      return;
+    }
+    w.varint(f.number * 8 + WIRE[f.type]);
+    scalar(w, f, v);
+  }
+  function scalar(w, f, v) {
+    switch (f.type) {
+      case 1: return w.fixed(8, d => d.setFloat64(0, real(v), true));
+      case 2: return w.fixed(4, d => d.setFloat32(0, real(v), true));
+      case 3: case 4: return w.varint(BigInt(v));
+      case 5: case 13: return w.varint(Math.trunc(Number(v)));
+      case 6: return w.fixed(8, d => d.setBigUint64(0, BigInt.asUintN(64, BigInt(v)), true));
+      case 16: return w.fixed(8, d => d.setBigInt64(0, BigInt.asIntN(64, BigInt(v)), true));
+      case 7: return w.fixed(4, d => d.setUint32(0, Number(v) >>> 0, true));
+      case 15: return w.fixed(4, d => d.setInt32(0, Number(v) | 0, true));
+      case 8: return w.varint(v === true || v === 'true' ? 1 : 0);
+      case 14: return w.varint(enumNumber(f.typeName, v));
+      case 17: { const n = Number(v) | 0; return w.varint(((n << 1) ^ (n >> 31)) >>> 0); }
+      case 18: { const n = BigInt.asIntN(64, BigInt(v)); return w.varint((n << 1n) ^ (n >> 63n)); }
+    }
+    throw new Error(READ_ERROR);
+  }
+  // a message from protobuf bytes, in WoWSims' JSON form (64-bit numbers as plain numbers)
+  function dec(type, b) {
+    const t = types.get(type);
+    if (!t) throw new Error(`WoWSims' engine has changed (no ${type.slice(1)} in it), and BiSbound needs an update.`);
+    const r = new Rd(b), o = {};
+    while (r.more()) {
+      const tag = r.varint(), wt = tag & 7, f = t.byNum.get(Math.floor(tag / 8));
+      if (!f) {
+        r.skip(wt);
+        continue;
+      }
+      const sub = f.type === 11 && types.get(f.typeName);
+      if (sub && sub.mapEntry) {
+        const e = dec(f.typeName, r.bytes());
+        (o[f.json] ||= {})[e[sub.byNum.get(1).json] ?? ''] = e[sub.byNum.get(2).json];
+      } else if (f.label === 3) {
+        const a = (o[f.json] ||= []);
+        if (wt === 2 && packable(f.type)) {
+          const s = new Rd(r.bytes());
+          while (s.more()) a.push(get(s, f));
+        } else a.push(get(r, f));
+      } else o[f.json] = get(r, f);
+    }
+    return o;
+  }
+  function get(r, f) {
+    switch (f.type) {
+      case 11: return dec(f.typeName, r.bytes());
+      case 9: return text.decode(r.bytes());
+      case 12: return r.bytes().slice();
+      case 1: return r.v.getFloat64(r.fixed(8), true);
+      case 2: return r.v.getFloat32(r.fixed(4), true);
+      case 5: return Number(BigInt.asIntN(32, r.big()));
+      case 13: return r.varint();
+      case 3: return Number(BigInt.asIntN(64, r.big()));
+      case 4: return Number(r.big());
+      case 8: return r.varint() !== 0;
+      case 14: {
+        const n = Number(BigInt.asIntN(32, r.big())), e = enums.get(f.typeName);
+        return (e && e.byNum.get(n)) ?? n;
+      }
+      case 6: return Number(r.v.getBigUint64(r.fixed(8), true));
+      case 16: return Number(r.v.getBigInt64(r.fixed(8), true));
+      case 7: return r.v.getUint32(r.fixed(4), true);
+      case 15: return r.v.getInt32(r.fixed(4), true);
+      case 17: { const n = r.varint(); return n % 2 ? -(n + 1) / 2 : n / 2; }
+      case 18: { const n = r.big(); return Number((n >> 1n) ^ -(n & 1n)); }
+    }
+    r.skip(WIRE[f.type] ?? 0);
+    return undefined;
+  }
+  const concat = (a, b) => {
+    const c = new Uint8Array(a.length + b.length);
+    c.set(a);
+    c.set(b, a.length);
+    return c;
+  };
+  const wsError = e => new Error('WoWSims: ' + ((e && e.message) || (e && e.type) || 'the sim failed'));
+  // a call that takes and answers protobuf bytes
+  async function ask(msg, req, reqType, resType, job, at) {
+    const out = await call(msg, req instanceof Uint8Array ? req : enc(reqType, req), job, at);
+    if (!(out instanceof Uint8Array)) throw new Error(READ_ERROR);
+    return dec(resType, out);
   }
 
   /* ---------- requests ---------- */
@@ -169,7 +529,7 @@
   const ids = list => (Array.isArray(list) ? list : []).map(x => x && Number(x.id)).filter(Boolean);
   // Every number in the consumables spec that names a consumable, with the spell effects those use: what wowsims.com
   // adds to a request (ui/sim/proto/proto_migration.ts).
-  function consumablesOf(spec) {
+  function consumablesOf(spec, extra = []) {
     const found = new Map(), effects = new Map();
     const add = v => {
       const c = typeof v === 'number' && db.consumables.get(v);
@@ -178,9 +538,10 @@
       for (const e of c.effectIds || []) if (db.effects.has(e)) effects.set(e, db.effects.get(e));
     };
     for (const v of Object.values(spec || {})) Array.isArray(v) ? v.forEach(add) : add(v);
+    extra.forEach(add);
     return { consumables: [...found.values()], spellEffects: [...effects.values()] };
   }
-  function database(gear, player) {
+  function database(gear, player, extra) {
     const all = [...gear, ...((player.itemSwap && player.itemSwap.items) || [])];
     const itemIds = new Set([...ids(gear), ...ids(player.itemSwap && player.itemSwap.items), ...BUFF_ITEMS]);
     const enchantIds = new Set(all.map(x => x && x.enchant).filter(Boolean));
@@ -190,12 +551,15 @@
       randomSuffixes: [...suffixIds].map(r => db.suffixes.get(r)).filter(Boolean).map(r => pick(r, SIM_SUFFIX)),
       enchants: [...enchantIds].map(e => db.enchants.get(e)).filter(Boolean).map(e => pick(e, SIM_ENCHANT)),
       itemEffectRandPropPoints: db.randProp,
-    }, consumablesOf(player.consumables));
+    }, consumablesOf(player.consumables, extra));
   }
   const spec = x => Object.assign({ id: x.id }, x.randomSuffix ? { randomSuffix: x.randomSuffix } : {}, x.enchant ? { enchant: x.enchant } : {});
-  function raidOf(s, player, gear) {
-    const p = Object.assign({}, player, { equipment: { items: gear.map(x => (x ? spec(x) : {})) } });
-    p.database = database(gear, p);
+  const equipment = gear => ({ items: gear.map(x => (x ? spec(x) : {})) });
+  // the raid: you, and your WoWSims settings' buffs and debuffs. dbGear: every item the request's sims use (a Batch's
+  // candidates too); extra: consumables they use besides yours
+  function raidOf(s, player, gear, dbGear, extra) {
+    const p = Object.assign({}, player, { equipment: equipment(gear) });
+    p.database = database(dbGear || gear, p, extra);
     return {
       parties: [{ players: [p], buffs: s.partyBuffs || {} }],
       buffs: s.raidBuffs || {},
@@ -204,17 +568,8 @@
       targetDummies: s.targetDummies || 0,
     };
   }
-  function request(s, player, gear, iterations, seed) {
-    return JSON.stringify({
-      requestId: 'bisbound-' + seq,
-      type: 'SimTypeIndividual',
-      raid: raidOf(s, player, gear),
-      encounter: s.encounter || {},
-      simOptions: { iterations, randomSeed: String(seed), saveAllValues: true },
-    });
-  }
   function parse(out) {
-    if (!out || (out.length === 0 && typeof out !== 'string')) throw new Error("WoWSims couldn't read the request. Export your settings from WoWSims again and paste them here; if that doesn't help, WoWSims has changed and BiSbound needs an update.");
+    if (!out || (out.length === 0 && typeof out !== 'string')) throw new Error(READ_ERROR);
     const r = JSON.parse(typeof out === 'string' ? out : new TextDecoder().decode(out));
     if (r.error && r.error.message) throw new Error('WoWSims: ' + r.error.message);
     return r;
@@ -240,6 +595,157 @@
     }
     const mean = s / n;
     return Math.sqrt(Math.max(0, (s2 - n * mean * mean) / (n - 1)) / n);
+  }
+  // WoWSims' hashString (ui/sim/utils/misc.ts), from which wowsims.com draws a Batch's seed
+  function hashString(value) {
+    let h1 = 0x811c9dc5, h2 = 0xcbf29ce4;
+    for (let i = 0; i < value.length; i++) {
+      const c = value.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+      h2 = (Math.imul(h2, 33) ^ c) >>> 0;
+    }
+    return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
+  }
+  const seedOf = hash => Number('0x' + hash.slice(0, 8)) || 1;
+  // A sharpening stone or weightstone follows the weapon, as a Batch candidate's does (adjustCandidateImbues in
+  // sim/core/bulk/weapons.go): a stone for axes, daggers, polearms and swords, a weightstone for fists, maces and staves.
+  const STONE = 12404, WEIGHTSTONE = 12643, SHARP = [1, 2, 6, 9], BLUNT = [3, 4, 8];
+  const stoneFor = (imbue, x) => {
+    if (imbue !== STONE && imbue !== WEIGHTSTONE) return imbue;
+    const it = x && db.items.get(x.id);
+    return !it ? 0 : SHARP.includes(it.weaponType) ? STONE : BLUNT.includes(it.weaponType) ? WEIGHTSTONE : 0;
+  };
+  function fitImbues(player, gear) {
+    const c = player.consumables;
+    if (!c || ![c.mhImbueId, c.ohImbueId].some(i => i === STONE || i === WEIGHTSTONE)) return player;
+    return Object.assign({}, player, { consumables: Object.assign({}, c, { mhImbueId: stoneFor(c.mhImbueId, gear[14]), ohImbueId: stoneFor(c.ohImbueId, gear[15]) }) });
+  }
+
+  /* ---------- WoWSims' Batch ---------- */
+  // The baseline and each candidate are the lanes of one run, ranked by WoWSims' Batch in a session in worker 0: each
+  // round, every lane still in runs its block of 100 iterations at the same seeds, and the session reads their values and
+  // says which lanes leave and when it's done (runConcurrentBulkSim in ui/sim/wasm/bulk_sim/index.ts, on runLanes in
+  // ui/sim/wasm/round_runner.ts). The blocks run on every worker, a few rounds ahead of the session, and only the decided
+  // rounds count, so the ranking is the one Go's own Batch makes. gears: the baseline, then the candidates, as 17 slots.
+  async function batch(job, s, player, gears, kind, onRound) {
+    const specs = gears.map(equipment), json = specs.map(g => JSON.stringify(g));
+    // wowsims.com's seed for a Batch of gear sets it's given: its content, hashed (sim.ts, runBulkSim)
+    const seed = seedOf(hashString(hashString(json[0]) + hashString('{}') + hashString(json.slice(1).join(','))));
+    const session = `bisbound-batch-${++seq}`;
+    const stones = [player.consumables && player.consumables.mhImbueId, player.consumables && player.consumables.ohImbueId].some(i => i === STONE || i === WEIGHTSTONE);
+    const raid = raidOf(s, player, gears[0], gears.flat(), stones ? [STONE, WEIGHTSTONE] : []);
+    const baseRequest = {
+      requestId: session, type: 'SimTypeIndividual', raid, encounter: s.encounter || {},
+      simOptions: { iterations: 0, randomSeed: String(seed), saveAllValues: true, precision: { targetErrorPct: TARGET_PCT, metric: PRECISION_METRIC[kind] || PRECISION_METRIC.dps } },
+    };
+    const W = workers.filter(wk => !wk.dead).length;
+    const opened = await ask('bulkRankingOpen', { session, workers: W, request: { requestId: session, baseRequest, candidates: specs.slice(1).map((gear, index) => ({ index, gear })) } },
+      '.proto.BulkRankingOpenRequest', '.proto.BulkRankingOpenResult', job, 0);
+    if (opened.error) throw wsError(opened.error);
+    let ended = false;
+    try {
+      if (opened.lanes !== gears.length) throw new Error(`WoWSims' Batch opened ${opened.lanes} lanes for ${gears.length} gear sets.`);
+      const max = opened.maxIterations, rounds = Math.ceil(max / BLOCK);
+      // a lane's request: the base request in the lane's gear and stones, without its sim options, which each block
+      // adds (protobuf merges a message field that comes twice)
+      const plain = lane => {
+        const p = Object.assign({}, fitImbues(raid.parties[0].players[0], gears[lane]), { equipment: specs[lane] });
+        return enc('.proto.RaidSimRequest', Object.assign({}, baseRequest, { simOptions: undefined, raid: Object.assign({}, raid, { parties: [Object.assign({}, raid.parties[0], { players: [p] })] }) }));
+      };
+      // the presims (a healing model) resolve once per lane at the run's seed, when lane 0 has one, as on wowsims.com
+      const resolved = async bytes => {
+        const out = await call('resolvePresims', concat(bytes, enc('.proto.RaidSimRequest', { simOptions: { randomSeed: String(seed), saveAllValues: true } })), job);
+        if (!(out instanceof Uint8Array)) throw new Error(READ_ERROR);
+        const t = types.get('.proto.PresimResolveResult'), r = new Rd(out), num = k => t.byKey.get(k).number;
+        let request = null, error = null, has = false;
+        while (r.more()) {
+          const tag = r.varint(), n = Math.floor(tag / 8), wt = tag & 7;
+          if (n === num('request') && wt === 2) request = r.bytes().slice();
+          else if (n === num('error') && wt === 2) error = dec('.proto.ErrorOutcome', r.bytes());
+          else if (n === num('hasPresim') && wt === 0) has = r.varint() !== 0;
+          else r.skip(wt);
+        }
+        if (error) throw wsError(error);
+        return { request, has };
+      };
+      const first = await resolved(plain(0));
+      const lanes = new Map([[0, Promise.resolve(first.has && first.request ? first.request : plain(0))]]);
+      const bytesOf = lane => {
+        if (!lanes.has(lane)) lanes.set(lane, first.has ? resolved(plain(lane)).then(r => r.request || plain(lane)) : Promise.resolve(plain(lane)));
+        return lanes.get(lane);
+      };
+      const valuesOf = res => {
+        const rm = res.raidMetrics || {}, me = ((((rm.parties || [])[0] || {}).players || [])[0]) || {};
+        const d = kind === 'hps' ? rm.hps : kind === 'tps' ? me.threat : rm.dps;
+        return (d && d.allValues) || [];
+      };
+      const runBlock = async (lane, round) => {
+        const start = round * BLOCK;
+        const tail = enc('.proto.RaidSimRequest', { requestId: `${session}-${lane}-${round}`, simOptions: { iterations: Math.min(BLOCK, max - start), randomSeed: String(seed + start), saveAllValues: true } });
+        const out = await call('raidSim', concat(await bytesOf(lane), tail), job, null, `${session}:${lane}`);
+        if (!(out instanceof Uint8Array)) throw new Error(READ_ERROR);
+        const res = dec('.proto.RaidSimResult', out);
+        if (res.error) throw Object.assign(wsError(res.error), { lane });
+        return valuesOf(res);
+      };
+      let live = gears.map((_, i) => i), round = 0, inflight = 0;
+      // a lane's block of a round: it runs once issued, and the round's decision waits for it either way
+      const blocks = new Map(), key = (lane, r) => lane * 100000 + r;
+      const slot = (lane, r) => {
+        if (!blocks.has(key(lane, r))) {
+          let go;
+          const p = new Promise(res => { go = res; }).then(() => runBlock(lane, r));
+          p.catch(() => {});
+          blocks.set(key(lane, r), { p, go, started: false });
+        }
+        return blocks.get(key(lane, r));
+      };
+      // as many blocks out as workers: this round's first, then the next rounds' of the lanes still in
+      const issue = () => {
+        for (let r = round; inflight < W && r < Math.min(rounds, round + 40); r++) {
+          for (const lane of live) {
+            if (inflight >= W) break;
+            const b = slot(lane, r);
+            if (b.started) continue;
+            b.started = true;
+            inflight++;
+            b.p.finally(() => {
+              inflight--;
+              if (!ended) issue();
+            }).catch(() => {});
+            b.go();
+          }
+        }
+      };
+      for (;;) {
+        if (cancelled.has(job)) throw new Error('cancelled');
+        issue();
+        const got = await Promise.allSettled(live.map(lane => slot(lane, round).p));
+        const bad = got.find(g => g.status === 'rejected'); // the first in lane order, as on wowsims.com
+        if (bad) throw bad.reason;
+        live.forEach(lane => blocks.delete(key(lane, round)));
+        const d = await ask('bulkRankingDecide', { session, round, blocks: live.map((lane, i) => ({ lane, values: got[i].value })) },
+          '.proto.BulkRankingDecideRequest', '.proto.BulkRankingDecideResult', job, 0);
+        if (d.error) throw wsError(d.error);
+        if (onRound) onRound(d, round, live.length);
+        if (d.end) {
+          if (!d.result) throw new Error("WoWSims' Batch ended with no result.");
+          return { result: d.result, seed };
+        }
+        const gone = new Set(d.leave || []);
+        if (gone.size) {
+          unqueue(q => typeof q.tag === 'string' && q.tag.startsWith(session + ':') && gone.has(Number(q.tag.slice(session.length + 1))), 'left');
+          for (const k of [...blocks.keys()]) if (gone.has(Math.floor(k / 100000))) blocks.delete(k);
+          for (const lane of gone) lanes.delete(lane);
+          live = live.filter(lane => !gone.has(lane));
+        }
+        round++;
+      }
+    } finally {
+      ended = true;
+      unqueue(q => typeof q.tag === 'string' && q.tag.startsWith(session + ':'), 'left');
+      call('bulkRankingClose', enc('.proto.BulkRankingCloseRequest', { session }), job, 0).catch(() => {});
+    }
   }
 
   /* ---------- items, slots and enchants ---------- */
@@ -281,19 +787,18 @@
   }
 
   /* ---------- the best gear set ---------- */
-  const PER_SLOT = 4, PER_PAIR = 5, MAX_ROUNDS = 8;
-  const SUFFIXES_PER_ITEM = 3; // an item with random suffixes: the ones its stats make best, each tried as an item of its own
-  // a stat's bonus when weighing it: big enough to show in the sim, small enough to stay linear
-  const WEIGH = i => (i === 14 || i === 15 ? 80 : 40);
+  const MAX_ROUNDS = 8;
   async function bis(m) {
     const job = m.job;
     cancelled.delete(job);
     post({ op: 'progress', job, stage: 'load' });
     await boot();
-    if (cancelled.has(job)) throw new Error('cancelled');
+    const check = () => { if (cancelled.has(job)) throw new Error('cancelled'); };
+    check();
     const s = m.settings || {};
     const player = Object.assign({}, s.player || {});
     if (m.race) player.race = m.race;
+    const kind = PRECISION_METRIC[m.metric] ? m.metric : 'dps';
     const enchanter = [player.profession1, player.profession2].some(p => p === ENCHANTING || p === 'Enchanting');
 
     // your gear; an item WoWSims doesn't know yet is left out (an empty slot), and said so
@@ -323,279 +828,192 @@
       if (e) x.enchant = e;
       return x;
     };
-    const gearOf = ids => ids.map((id, n) => (id ? piece(n, id) : null));
+    const gearOf = keys => keys.map((k, n) => (k ? piece(n, k) : null));
+    const rsOf = k => sfx(k) || (own.get(k) || {}).randomSuffix || 0; // a drop's suffix, or yours
 
-    // the items to choose from
-    const pool = new Map(), missing = [], random = [], rolls = new Map();
+    // the items to choose from: an item with random suffixes once per suffix WoWSims knows
+    const pool = new Map(), missing = [], random = [];
     for (const p of m.pool || []) {
       const id = Number(p && p.id);
-      if (!id || id >= SUF || pool.has(id) || rolls.has(id) || own.has(id)) continue;
+      if (!id || id >= SUF || pool.has(id) || own.has(id)) continue;
       const it = db.items.get(id);
       if (!it) { missing.push(id); continue; }
       if (it.factionRestriction && m.faction && it.factionRestriction !== m.faction) continue; // the other faction's
-      if (it.randomSuffixOptions && it.randomSuffixOptions.length) { // its stats come with a random "of the …": below
+      if (it.randomSuffixOptions && it.randomSuffixOptions.length) {
         const options = it.randomSuffixOptions.map(Number).filter(r => db.suffixes.has(r));
-        if (options.length) rolls.set(id, { it, guideSlot: p.slot || '', options });
-        else random.push(id); // suffixes WoWSims doesn't know
+        if (!options.length) random.push(id); // suffixes WoWSims doesn't know
+        for (const rs of options) pool.set(keyOf(id, rs), { it, guideSlot: p.slot || '' });
         continue;
       }
       pool.set(id, { it, guideSlot: p.slot || '' });
     }
     // a dual wielder: a weapon in your off hand, or one on the guide's off-hand list
-    const dual = isWeapon(itemOf(B[15])) || [...pool.values(), ...rolls.values()].some(p => p.guideSlot === 'offhand' && isWeapon(p.it));
+    const dual = isWeapon(itemOf(B[15])) || [...pool.values()].some(p => p.guideSlot === 'offhand' && isWeapon(p.it));
+    // where each item can go, in key order so the same items make the same Batches
+    const opts = Array.from({ length: 17 }, () => new Set()), twos = new Set();
+    for (const k of [...pool.keys(), ...own.keys()].sort((a, b) => a - b)) {
+      for (const at of places(itemOf(k), dual)) (at === 'two' ? twos : opts[at]).add(k);
+    }
 
-    const valid = ids => {
+    const valid = keys => {
       const seen = new Set();
-      for (const k of ids) {
+      for (const k of keys) {
         if (!k) continue;
         if (itemOf(k).unique) { if (seen.has(iid(k))) return false; seen.add(iid(k)); }
       }
-      const one = (a, b) => ids[a] && ids[b] && iid(ids[a]) === iid(ids[b]);
+      const one = (a, b) => keys[a] && keys[b] && iid(keys[a]) === iid(keys[b]);
       if (one(10, 11) || one(12, 13)) return false; // two of one ring or trinket: no
-      return !(twoHand(ids[14]) && ids[15]);
+      return !(twoHand(keys[14]) && keys[15]);
     };
-    const apply = (ids, ch) => {
-      const t = ids.slice();
-      for (const [n, id] of Object.entries(ch)) t[n] = id;
+    const apply = (keys, ch) => {
+      const t = keys.slice();
+      for (const [n, k] of Object.entries(ch)) t[n] = k;
       if (twoHand(t[14])) t[15] = 0;
       return t;
     };
-
-    // sims, cached by gear and iterations; all with one seed
-    const seed = Math.max(1, Math.floor(Number(m.seed) || 1));
-    const itD = Math.max(100, Math.min(20000, Number(m.iterations) || 1000));
-    const itS = Math.max(150, Math.round(itD / 3)), itF = Math.min(20000, itD * 3);
-    const cache = new Map();
-    let sims = 0, stage = { stage: 'screen', done: 0, total: 0 };
-    const tick = () => { if (!cancelled.has(job)) post(Object.assign({ op: 'progress', job, workers: workers.filter(w => !w.dead).length }, stage)); };
-    const sim = (ids, it) => {
-      const key = ids.join(',') + '@' + it;
-      if (!cache.has(key)) {
-        sims++;
-        cache.set(key, call('raidSimJson', request(s, player, gearOf(ids), it, seed), job).then(out => {
-          if (cancelled.has(job)) throw new Error('cancelled');
-          return metric(parse(out), m.metric);
-        }));
-      }
-      return cache.get(key).finally(() => { stage.done++; tick(); });
+    const same = (a, b) => a.every((k, n) => k === b[n]);
+    const fresh = (S, list) => {
+      const seen = new Set([S.join(',')]);
+      return list.filter(t => valid(t) && !seen.has(t.join(',')) && seen.add(t.join(',')));
     };
-    const run = async (list, it) => Promise.all(list.map(x => sim(x.ids, it).then(v => { x.v = v; return x; }, err => {
-      if (err.message === 'cancelled') throw err;
-      x.error = err.message;
-      return x;
-    })));
-    const gain = (a, b) => b.avg - a.avg;
-    const beats = (x, ref) => !x.error && gain(ref, x.v) > Math.max(0.1, 2 * (paired(ref.all, x.v.all) || 0));
 
-    // 1. what each stat is worth to you, from your gear with a little more of it: that ranks the random suffixes, the same
-    // way for every item (an item's suffixes all scale with its level), and each item's best few join the items to choose from
-    stage = { stage: 'screen', done: 0, total: 0 };
-    if (rolls.size) {
-      const used = new Set();
-      for (const r of rolls.values()) for (const o of r.options) db.suffixes.get(o).stats.forEach((v, i) => v && used.add(i));
-      const weigh = [...used];
-      stage.total = weigh.length + 1;
-      tick();
-      const bonusOf = i => {
-        const bs = player.bonusStats || {}, st = Array.from({ length: 40 }, (_, j) => Number((bs.stats || [])[j]) || 0);
-        st[i] += WEIGH(i);
-        return Object.assign({}, player, { bonusStats: Object.assign({}, bs, { stats: st }) });
-      };
-      const once = pl => call('raidSimJson', request(s, pl, gearOf(B), itS, seed), job).then(out => {
-        stage.done++;
-        tick();
-        return metric(parse(out), m.metric);
-      });
-      const [v0, ...vs] = await Promise.all([once(player), ...weigh.map(i => once(bonusOf(i)))]);
-      if (cancelled.has(job)) throw new Error('cancelled');
-      const w = new Map(weigh.map((i, j) => [i, (vs[j].avg - v0.avg) / WEIGH(i)]));
-      const worth = r => db.suffixes.get(r).stats.reduce((t, v, i) => t + v * (w.get(i) || 0), 0);
-      for (const [id, r] of rolls) {
-        for (const rs of r.options.sort((a, b) => worth(b) - worth(a) || a - b).slice(0, SUFFIXES_PER_ITEM)) {
-          pool.set(keyOf(id, rs), { it: r.it, guideSlot: r.guideSlot });
+    // The Batches: one per slot (each ring and trinket slot with the other one kept), both hands together, and per tier
+    // set its pieces together. Each gives its candidates against the set so far.
+    const groups = [];
+    for (const n of [...ONE_SLOT, 10, 11, 12, 13]) {
+      groups.push({ slots: [n], cands: S => fresh(S, [...opts[n]].map(k => apply(S, { [n]: k }))) });
+    }
+    groups.push({
+      slots: [14, 15],
+      cands: S => {
+        const out = [...twos].map(k => apply(S, { 14: k, 15: 0 }));
+        if (!S[14] || twoHand(S[14])) { // from a two-hander: a one-hander with each off hand, or none
+          for (const mh of opts[14]) for (const oh of [0, ...opts[15]]) out.push(apply(S, { 14: mh, 15: oh }));
+        } else {
+          for (const mh of opts[14]) out.push(apply(S, { 14: mh }));
+          for (const oh of opts[15]) out.push(apply(S, { 15: oh }));
         }
-      }
-    }
-
-    // 2. each item in your gear on its own
-    const screen = [], later = [];
-    for (const [id, p] of pool) {
-      for (const at of places(p.it, dual)) {
-        if (at === 'two') screen.push({ id, at: 14, ids: apply(B, { 14: id, 15: 0 }) });
-        else if (at === 15 && (twoHand(B[14]) || !B[14])) later.push(id); // next to a one-hander: below
-        else if (at === 14 && twoHand(B[14])) screen.push({ id, at, ids: apply(B, { 14: id, 15: 0 }) }); // nothing in the off hand yet
-        else if (B[at] !== id) screen.push({ id, at, ids: apply(B, { [at]: id }) });
-      }
-    }
-    stage = { stage: 'screen', done: stage.done, total: stage.done + screen.length + 1 + later.length };
-    tick();
-    const [vB] = await Promise.all([sim(B, itS), run(screen, itS)]);
-    if (!(vB.avg > 0)) throw new Error(`WoWSims gives your gear 0 ${String(m.metric || 'dps').toUpperCase()}. Check your WoWSims settings: rotation, talents and fight.`);
-    // off hands, next to the best one-hander you could hold
-    const anchor = screen.filter(x => x.at === 14 && !x.error && !twoHand(x.id)).sort((a, b) => b.v.avg - a.v.avg)[0];
-    const offs = anchor ? later.filter(k => iid(k) !== iid(anchor.id) || !itemOf(k).unique).map(id => ({ id, at: 15, ids: apply(B, { 14: anchor.id, 15: id }) })) : [];
-    stage.total = stage.done + offs.length;
-    await run(offs, itS);
-    const tried = screen.concat(offs).filter(x => !x.error);
-    const failed = screen.concat(offs).filter(x => x.error);
-    if (cancelled.has(job)) throw new Error('cancelled');
-
-    // 3. the best few per slot; of one item, its two best suffixes at most
-    const best = (list, k) => {
-      const out = [], per = new Map();
-      for (const x of list.sort((a, b) => b.v.avg - a.v.avg)) {
-        if (out.length >= k) break;
-        if (out.includes(x.id) || (per.get(iid(x.id)) || 0) >= 2) continue;
-        out.push(x.id);
-        per.set(iid(x.id), (per.get(iid(x.id)) || 0) + 1);
-      }
-      return out;
-    };
-    const lane = {};
-    for (const n of ONE_SLOT) lane[n] = best(tried.filter(x => x.at === n), PER_SLOT);
-    lane.rings = best(tried.filter(x => x.at === 10 || x.at === 11), PER_PAIR);
-    lane.trinkets = best(tried.filter(x => x.at === 12 || x.at === 13), PER_PAIR);
-    lane.two = best(tried.filter(x => x.at === 14 && twoHand(x.id)), PER_SLOT);
-    lane.mh = best(tried.filter(x => x.at === 14 && !twoHand(x.id)), PER_SLOT);
-    lane.oh = best(tried.filter(x => x.at === 15), PER_SLOT);
-    // tier sets: their pieces, each slot's best, yours first
-    const value = new Map();
-    for (const x of tried) if (!value.has(x.id) || x.v.avg > value.get(x.id)) value.set(x.id, x.v.avg);
-    const score = id => (own.has(id) ? 1e12 : value.has(id) ? value.get(id) : -1e12);
+        return fresh(S, out);
+      },
+    });
     const sets = new Map();
-    for (const id of [...B.filter(Boolean), ...pool.keys()]) {
-      const it = itemOf(id);
+    for (const k of [...pool.keys(), ...own.keys()]) {
+      const it = itemOf(k);
       if (!it.setId || !(it.type >= 1 && it.type <= 10)) continue;
-      if (!own.has(id) && !value.has(id)) continue;
-      const n = it.type - 1, bySlot = sets.get(it.setId) || new Map();
-      const cur = bySlot.get(n);
-      if (!cur || score(id) > score(cur)) bySlot.set(n, id);
+      const bySlot = sets.get(it.setId) || new Map();
+      bySlot.set(it.type - 1, [...(bySlot.get(it.type - 1) || []), k].sort((a, b) => a - b));
       sets.set(it.setId, bySlot);
     }
-    for (const bySlot of sets.values()) for (const [n, id] of bySlot) if (!own.has(id) && !lane[n].includes(id)) lane[n].push(id);
+    for (const [setId, bySlot] of [...sets].sort((a, b) => a[0] - b[0])) {
+      if (bySlot.size < 2) continue;
+      const slots = [...bySlot.keys()].sort((a, b) => a - b), name = itemOf(bySlot.get(slots[0])[0]).setName || '';
+      groups.push({
+        slots, set: name,
+        // two or more of the set's slots changed at once, to its pieces (one change at a time is the slots' own Batches)
+        cands: S => {
+          let out = [{}];
+          for (const n of slots) out = out.flatMap(ch => [ch, ...bySlot.get(n).filter(k => k !== S[n]).map(k => Object.assign({}, ch, { [n]: k }))]);
+          return fresh(S, out.filter(ch => Object.keys(ch).length >= 2).map(ch => apply(S, ch)));
+        },
+      });
+    }
 
-    // 4. a first set: each slot's best on its own
-    let S = B.slice();
-    for (const n of ONE_SLOT) {
-      const x = tried.filter(y => y.at === n).sort((a, b) => b.v.avg - a.v.avg)[0];
-      if (x && beats(x, vB)) S[n] = x.id;
-    }
-    for (const pair of [[10, 11], [12, 13]]) {
-      const list = tried.filter(y => pair.includes(y.at) && beats(y, vB)).sort((a, b) => b.v.avg - a.v.avg);
-      for (const x of list) {
-        if (S[x.at] !== B[x.at]) continue; // that slot is taken
-        const t = apply(S, { [x.at]: x.id });
-        if (valid(t) && !pair.some(n => S[n] === x.id)) S = t;
+    // each Batch once per baseline and candidates: the same gear sets give the same seed, and so the same ranking
+    const memo = new Map(), bad = new Set(), failed = new Set();
+    let batches = 0, iterations = 0, last = 0;
+    const rank = async (S, list, label) => {
+      for (;;) {
+        list = list.filter(t => !t.some(k => k && bad.has(iid(k))));
+        if (!list.length) return null;
+        const id = S.join(',') + '|' + list.map(t => t.join(',')).join(';');
+        if (memo.has(id)) return memo.get(id);
+        try {
+          let it = 0;
+          const { result } = await batch(job, s, player, [S, ...list].map(gearOf), kind, (d, round, lanes) => {
+            it += lanes * BLOCK;
+            const now = Date.now();
+            if (now - last < 250 && !d.end) return;
+            last = now;
+            post(Object.assign({ op: 'progress', job, stage: 'batch', sets: list.length + 1, lanes, it, workers: workers.filter(wk => !wk.dead).length }, label));
+          });
+          iterations += it;
+          batches++;
+          const avg = r => Number((r && r.dpsMetrics && r.dpsMetrics.avg) || 0);
+          const out = { base: avg(result.baseline), rows: (result.topResults || []).map(r => ({ keys: list[Number(r.candidateIndex) || 0], avg: avg(r), err: Number(r.pairedErrorToBaseline) || 0 })) };
+          memo.set(id, out);
+          return out;
+        } catch (err) {
+          if (!(err.lane > 0)) throw err;
+          // a candidate WoWSims can't sim: its new items are left out, and the Batch runs again without them
+          for (const k of list[err.lane - 1]) if (k && !S.includes(k)) { bad.add(iid(k)); failed.add(iid(k)); }
+        }
       }
-    }
-    const weap = tried.filter(y => (y.at === 14 || y.at === 15) && beats(y, vB)).sort((a, b) => b.v.avg - a.v.avg)[0];
-    if (weap) {
-      S = apply(S, { 14: weap.ids[14], 15: weap.ids[15] });
-      if (weap.at === 14 && !twoHand(weap.id) && !twoHand(B[14])) { // a better off hand too, with your main hand's
-        const oh = tried.filter(y => y.at === 15 && beats(y, vB) && y.id !== weap.id).sort((a, b) => b.v.avg - a.v.avg)[0];
-        if (oh && valid(apply(S, { 15: oh.id }))) S = apply(S, { 15: oh.id });
-      }
-    }
-    if (!valid(S)) S = B.slice();
-
-    // 5. every slot's few against the set so far, round after round, until no swap gains
-    const moves = S0 => {
-      const out = [], keys = new Set([S0.join(',')]);
-      const add = (ch, kind) => {
-        const ids = apply(S0, ch), key = ids.join(',');
-        if (keys.has(key) || !valid(ids)) return;
-        keys.add(key);
-        out.push({ ch, kind, ids });
-      };
-      for (const n of ONE_SLOT) for (const id of [...lane[n], B[n]]) if (id) add({ [n]: id }, 'one');
-      for (const [pair, ln] of [[[10, 11], lane.rings], [[12, 13], lane.trinkets]]) {
-        for (const id of [...ln, ...pair.map(n => B[n])]) if (id) for (const n of pair) add({ [n]: id }, 'one');
-      }
-      const twos = [...lane.two, twoHand(B[14]) ? B[14] : 0].filter(Boolean);
-      const mhs = [...lane.mh, !twoHand(B[14]) ? B[14] : 0].filter(Boolean);
-      const ohs = [...lane.oh, B[15]].filter(Boolean);
-      for (const id of twos) add({ 14: id, 15: 0 }, 'weapons');
-      if (twoHand(S0[14]) || !S0[14]) {
-        for (const mh of mhs.slice(0, 3)) for (const oh of [0, ...ohs.slice(0, 3)]) add({ 14: mh, 15: oh }, 'weapons');
-      } else {
-        for (const id of mhs) add({ 14: id }, 'weapons');
-        for (const id of ohs) add({ 15: id }, 'weapons');
-        for (const mh of mhs.slice(0, 2)) for (const oh of ohs.slice(0, 2)) add({ 14: mh, 15: oh }, 'weapons');
-      }
-      for (const bySlot of sets.values()) {
-        const pieces = [...bySlot].sort(([a, x], [b, y]) => (S0[b] === y) - (S0[a] === x) || score(y) - score(x));
-        for (let k = 2; k <= pieces.length; k++) add(Object.fromEntries(pieces.slice(0, k)), 'set');
-      }
-      return out;
     };
-    // From the second round on, a swap that lost more than 2% in the round before is left out: a few changes elsewhere
-    // don't turn that into a gain. Each slot's two best stay, for the next best.
-    const idOf = x => Object.entries(x.ch).map(([n, id]) => `${n}:${id}`).sort().join(',');
-    const spot = x => (x.kind === 'set' ? 'set' : x.kind === 'weapons' ? 'w' : Object.keys(x.ch)[0]);
-    let round = 0, last = null, vS = null, before = null;
+
+    // your gear, as Simulate sims it, first: it also tells whether the settings sim at all
+    const simSeed = seedOf(hashString(JSON.stringify(s)));
+    const prec = { targetErrorPct: TARGET_PCT, metric: PRECISION_METRIC[kind] };
+    post({ op: 'progress', job, stage: 'base' });
+    const simulate = keys => {
+      const g = gearOf(keys);
+      return call('raidSimJson', JSON.stringify({
+        requestId: 'bisbound-' + ++seq, type: 'SimTypeIndividual', raid: raidOf(s, fitImbues(player, g), g), encounter: s.encounter || {},
+        simOptions: { iterations: 0, randomSeed: String(simSeed), debugFirstIteration: true, saveAllValues: true, precision: prec },
+      }), job).then(out => {
+        check();
+        const r = parse(out);
+        return Object.assign(metric(r, kind), { n: Number(r.iterationsDone) || 0, pct: Number(r.errorPct) || 0 });
+      });
+    };
+    const fB = await simulate(B);
+    if (!(fB.avg > 0)) throw new Error(`WoWSims gives your gear 0 ${kind.toUpperCase()}. Check your WoWSims settings: rotation, talents and fight.`);
+
+    // the Batches, round after round, each one's top row in when it sims higher than the set, until a round keeps the set
+    let S = B.slice(), round = 0;
+    const seenSets = new Set([S.join(',')]);
     for (;;) {
       round++;
-      let list = moves(S);
-      if (before) {
-        const cut = -0.02 * before.v, keep = new Set();
-        const bySpot = new Map();
-        for (const x of list) if (before.gain.has(idOf(x))) bySpot.set(spot(x), [...(bySpot.get(spot(x)) || []), x]);
-        for (const xs of bySpot.values()) xs.sort((a, b) => before.gain.get(idOf(b)) - before.gain.get(idOf(a))).slice(0, 2).forEach(x => keep.add(x));
-        list = list.filter(x => keep.has(x) || !before.gain.has(idOf(x)) || before.gain.get(idOf(x)) >= cut);
+      let changed = false;
+      for (let g = 0; g < groups.length; g++) {
+        check();
+        const grp = groups[g], label = { round, batch: g + 1, of: groups.length, slots: grp.slots, set: grp.set || '' };
+        post(Object.assign({ op: 'progress', job, stage: 'batch', it: 0 }, label));
+        const r = await rank(S, grp.cands(S), label);
+        if (r && r.rows.length && r.rows[0].avg > r.base) {
+          S = r.rows[0].keys;
+          changed = true;
+        }
       }
-      stage = { stage: 'round', round, done: 0, total: list.length + 1 };
-      tick();
-      const [v] = await Promise.all([sim(S, itD), run(list, itD)]);
-      vS = v;
-      last = list;
-      before = { v: vS.avg, gain: new Map(list.filter(x => !x.error).map(x => [idOf(x), gain(vS, x.v)])) };
-      const up = list.filter(x => beats(x, vS)).sort((a, b) => b.v.avg - a.v.avg);
-      if (!up.length || round >= MAX_ROUNDS) break;
-      // the best swap, and with it every other gaining swap in other slots; kept if together they're no worse
-      let comb = S.slice(), applied = 0;
-      const used = new Set();
-      for (const x of up) {
-        const slots = Object.keys(x.ch).map(Number).map(n => (n === 14 || n === 15 ? 'w' : n));
-        if (slots.some(n => used.has(n))) continue;
-        const t = apply(comb, x.ch);
-        if (!valid(t)) continue;
-        comb = t;
-        applied++;
-        slots.forEach(n => used.add(n));
-      }
-      if (applied > 1) {
-        stage.total++;
-        const vC = await sim(comb, itD);
-        S = gain(up[0].v, vC) >= -Math.max(0.1, 2 * (paired(up[0].v.all, vC.all) || 0)) ? comb : up[0].ids;
-      } else S = up[0].ids;
+      if (!changed || round >= MAX_ROUNDS || seenSets.has(S.join(','))) break; // a set seen before: Batches going in a circle
+      seenSets.add(S.join(','));
     }
 
-    // 6. the next best per slot: the best other item there against the final set (another suffix of the same item isn't)
+    // the next best per slot: the best other item in that slot's last Batch (another suffix of the same item isn't)
     const runners = Array.from({ length: 17 }, () => null);
-    const rsOf = k => sfx(k) || (own.get(k) || {}).randomSuffix || 0; // a drop's suffix being tried, or yours
-    for (let n = 0; n < 17; n++) {
-      if (!S[n]) continue;
-      const alt = last.filter(x => !x.error && x.kind !== 'set' && x.ids[n] && iid(x.ids[n]) !== iid(S[n])
-        && (n === 14 ? true : Object.keys(x.ch).length === 1 && Number(Object.keys(x.ch)[0]) === n && (n !== 15 || x.ids[14] === S[14])))
-        .sort((a, b) => b.v.avg - a.v.avg)[0];
-      if (!alt) continue;
-      runners[n] = { id: iid(alt.ids[n]), rs: rsOf(alt.ids[n]), d: gain(vS, alt.v), err: paired(vS.all, alt.v.all) };
-      if (n === 14 && twoHand(alt.ids[14])) runners[n].two = true; // and nothing in the off hand
-      else if (n === 14 && alt.ids[15] && alt.ids[15] !== S[15]) Object.assign(runners[n], { with: iid(alt.ids[15]), withRs: rsOf(alt.ids[15]) }); // with another off hand
+    for (const grp of groups) {
+      if (grp.set) continue;
+      const r = await rank(S, grp.cands(S), { round, batch: groups.indexOf(grp) + 1, of: groups.length, slots: grp.slots, set: '' });
+      if (!r) continue;
+      for (const n of grp.slots) {
+        if (!S[n]) continue;
+        const row = r.rows.find(x => x.keys[n] && iid(x.keys[n]) !== iid(S[n]) && (n !== 15 || x.keys[14] === S[14]));
+        if (!row) continue;
+        runners[n] = { id: iid(row.keys[n]), rs: rsOf(row.keys[n]), d: row.avg - r.base, err: row.err };
+        if (n === 14 && twoHand(row.keys[14])) runners[n].two = true; // and nothing in the off hand
+        else if (n === 14 && row.keys[15] && row.keys[15] !== S[15]) Object.assign(runners[n], { with: iid(row.keys[15]), withRs: rsOf(row.keys[15]) });
+      }
     }
 
-    // 7. your gear and the set again, three times as long, and their stats
-    stage = { stage: 'final', done: 0, total: 4 };
-    tick();
-    const stats = ids => call('computeStatsJson', JSON.stringify({ raid: raidOf(s, player, gearOf(ids)), encounter: s.encounter || {}, skipRotation: true }), job).then(out => {
-      stage.done++;
-      tick();
+    // the set as Simulate sims it, at your gear's seed, and both sets' stats
+    post({ op: 'progress', job, stage: 'final' });
+    const stats = keys => call('computeStatsJson', JSON.stringify({ raid: raidOf(s, player, gearOf(keys)), encounter: s.encounter || {}, skipRotation: true }), job).then(out => {
       const r = parse(out);
       if (r.errorResult) throw new Error('WoWSims: ' + r.errorResult);
       const f = ((((((r.raidStats || {}).parties || [])[0] || {}).players || [])[0]) || {}).finalStats || {};
       return { s: f.stats || [], p: f.pseudoStats || [] };
     });
-    const [fB, fS, sB, sS] = await Promise.all([sim(B, itF), sim(S, itF), stats(B), stats(S)]);
+    const [fS, sB, sS] = await Promise.all([same(S, B) ? fB : simulate(S), stats(B), stats(S)]);
+    check();
 
     // names and icons by item ID, and the suffixes' names ("of the Owl")
     const meta = {}, suffixes = {};
@@ -611,8 +1029,8 @@
     runners.forEach(r => r && (note(r.id, r.rs), note(r.with, r.withRs)));
     post({
       op: 'result', job, set, twoHand: twoHand(S[14]), runners, meta, suffixes, v0: fB.avg, v: fS.avg, err: paired(fB.all, fS.all),
-      stats: { base: sB, set: sS }, rounds: round, sims, iterations: itD, final: itF,
-      missing, random, unknownWorn, failed: [...new Set(failed.map(x => iid(x.id)))], noOff: [...new Set((anchor ? [] : later).map(iid))],
+      stats: { base: sB, set: sS }, rounds: round, batches, iterations, seed: simSeed, target: TARGET_PCT, n0: fB.n, n: fS.n,
+      race: player.race || '', missing, random, unknownWorn, failed: [...failed],
     });
   }
 
