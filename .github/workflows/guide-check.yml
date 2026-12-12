@@ -1,4 +1,4 @@
-# Once a day: download the Wowhead WoW: Forever BiS guides, rebuild gear.js and meta.js, and the raids' loot list (loot.js,
+# Twice a day: download the Wowhead WoW: Forever BiS guides, rebuild gear.js and meta.js, and the raids' loot list (loot.js,
 # from softres.it and WoWSims) that the Sim tab ranks. When the gear lists or the loot changed,
 # open a pull request that says what changed and merge it straight away, which publishes the new lists (the pull request
 # stays as the record). When a guide couldn't be read, nothing changes and the run fails instead.
@@ -8,6 +8,7 @@ name: Check the Wowhead guides
 on:
   schedule:
     - cron: '23 4 * * *' # every day at 04:23 UTC
+    - cron: '23 16 * * *' # and at 16:23 UTC, as a backup: GitHub sometimes drops a scheduled run without a trace
   workflow_dispatch: # and by hand: Actions → Check the Wowhead guides → Run workflow
 
 permissions:
