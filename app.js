@@ -2622,30 +2622,28 @@
     const boxes = Array.from({ length: n }, (_, i) => {
       const g = i + 1, list = inGroup(g), live = list.filter(x => inRaid.has(x.uid));
       const buffs = PARTY_BUFFS.filter(b => live.some(b.has));
-      const noHeal = live.length > 0 && !live.some(x => x.role === 'healer');
       const empty = Math.max(0, 5 - list.length);
       return `<div class="gbox${list.some(x => x.uid === uid()) ? ' mine' : ''}" data-g="${g}">
-        <div class="ghead"><b>Group ${g}</b><span class="gbuffs">${buffs.map(b => `<img src="${ICON(b.icon, 'small')}" alt="${esc(b.name)}" title="${esc(b.name)}">`).join('')}</span><small>${list.length}/5</small></div>
+        <div class="ghead"><b>Group ${g}</b><small>${list.length}/5</small></div>
         ${list.map(chip).join('')}
         ${Array.from({ length: empty }, () => (off ? `<button type="button" class="gempty" data-act="gslot" data-g="${g}">${sel ? 'Place here' : 'Empty'}</button>` : '<div class="gempty">Empty</div>')).join('')}
-        ${noHeal ? '<p class="gwarn">No healer in this group</p>' : ''}
+        ${buffs.length ? `<div class="gbuffs">${buffs.map(b => `<img src="${ICON(b.icon, 'small')}" alt="${esc(b.name)}" title="${esc(b.name)}">`).join('')}</div>` : ''}
       </div>`;
     }).join('');
     if (!off) {
-      return `<p class="fineprint">The groups your officers made for this raid.${myGroup(e) ? ` You're in <b>group ${myGroup(e)}</b>.` : ''} The icons are the buffs that only reach your own party.</p>
+      return `<p class="fineprint">The groups your officers made for this raid.${myGroup(e) ? ` You're in <b>group ${myGroup(e)}</b>.` : ''} The icons under a group are the buffs that only reach that party.</p>
         <div class="ggrid">${boxes}</div>`;
     }
     const free = lu.raid.filter(x => !comp.groups[x.uid]);
     const spare = lu.bench.map(b => b.x).concat(lu.tent).filter(x => !comp.groups[x.uid]);
     return `<div class="gbar">
-        <button type="button" class="btn sm" data-act="gauto" ${free.length ? '' : 'disabled'}>Fill automatically</button>
         <button type="button" class="btn sm dark" data-act="gclearall" ${placed.length ? '' : 'disabled'}>Clear groups</button>
         <span class="spacer"></span>
         <span class="gpubstate">${comp.pub ? 'Members see these groups' : 'Draft: members don&#39;t see these yet'}</span>
         <button type="button" class="btn sm ${comp.pub ? 'dark' : ''}" data-act="gpub">${comp.pub ? 'Hide from members' : 'Publish to members'}</button>
       </div>
       <p class="fineprint">${sel ? `Now click an empty spot, or another player to swap the two${comp.groups[sel] ? ', or Take out of the group' : ''}. Click the same player again to cancel.`
-        : 'Drag players into a group, or click a player and then a spot. Click two players to swap them. The icons are the buffs that only reach their own party.'}</p>
+        : 'Drag players into a group, or click a player and then a spot. Click two players to swap them. The icons under a group are the buffs that only reach that party.'}</p>
       <div class="gwrap${sel ? ' picking' : ''}">
         <div class="gpool" data-g="0">
           <div class="ghead"><b>Not in a group</b><small>${free.length}</small></div>
@@ -3311,7 +3309,6 @@
       UI.gsel = null;
       placeInGroup(e, s, Number(b.dataset.g) || 0);
     },
-    gauto() { const e = G.events.find(x => x.id === UI.ev); if (G.officer && e) { UI.gsel = null; autoGroups(e); } },
     gclearall() {
       const e = G.events.find(x => x.id === UI.ev);
       if (G.officer && e && confirm('Take everyone out of the groups?')) { UI.gsel = null; saveComp(e, {}, compOf(e).pub, 'Groups cleared'); }
@@ -4347,24 +4344,6 @@
       put(u, g);
     }
     saveComp(e, groups, c.pub);
-  }
-  // Fill the free spots: a healer in each group first, then tanks, melee (Survival hunters too), the other hunters and casters, in sign-up order
-  function autoGroups(e) {
-    const lu = lineup(e), c = compOf(e), groups = { ...c.groups }, n = groupCount(e, lu);
-    const ok = new Set(signupsOf(e.id).map(x => x.uid));
-    const cnt = g => Object.entries(groups).filter(([x, k]) => k === g && ok.has(x)).length;
-    const free = lu.raid.filter(x => !groups[x.uid]);
-    const heals = free.filter(x => x.role === 'healer');
-    for (let g = 1; g <= n && heals.length; g++) if (cnt(g) < 5 && !lu.raid.some(x => groups[x.uid] === g && x.role === 'healer')) groups[heals.shift().uid] = g;
-    const kind = x => (x.role === 'tank' ? 0 : MELEE.has(`${x.cls}-${x.spec}`) ? 1 : x.cls === 'hunter' ? 2 : 3);
-    const num = x => lu.order.get(x.uid) || 99;
-    let left = 0;
-    for (const x of free.filter(y => y.role !== 'healer').sort((a, b) => kind(a) - kind(b) || num(a) - num(b)).concat(heals)) {
-      let g = 1;
-      while (g <= n && cnt(g) >= 5) g++;
-      if (g > n) left++; else groups[x.uid] = g;
-    }
-    saveComp(e, groups, c.pub, left ? `${plural(left, 'player')} didn't fit: the groups are full` : 'Groups filled. Drag players to fine-tune.');
   }
   function saveComp(e, groups, pub, msg) {
     if (!G.officer || !e) return;

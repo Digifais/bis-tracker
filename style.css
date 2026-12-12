@@ -944,8 +944,8 @@ footer.foot .footorn + .fan { margin-top: 0; padding-top: 0; border-top: 0; } /*
 .ghead small { margin-left: auto; color: var(--muted); font-size: 0.75rem; }
 .ghead.sub { margin-top: 0.5rem; }
 .ghead b { white-space: nowrap; }
-.gbuffs { display: flex; flex-wrap: wrap; gap: 2px; min-width: 0; }
-.gbuffs img { width: 1.125rem; height: 1.125rem; border-radius: 0.1875rem; box-shadow: 0 0 0 1px #000; }
+.gbuffs { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 0.125rem; } /* the party buffs, under the group */
+.gbuffs img { width: 1.25rem; height: 1.25rem; border-radius: 0.1875rem; box-shadow: 0 0 0 1px #000; }
 .gpoolist { display: flex; flex-direction: column; gap: 0.25rem; }
 .gnone { color: var(--muted); font-size: 0.8125rem; font-style: italic; }
 .gpl { display: flex; align-items: center; gap: 0.375rem; min-height: 1.875rem; padding: 0.125rem 0.375rem 0.125rem 0.1875rem; border: 1px solid rgba(107, 85, 50, .5); border-left: 3px solid var(--cc); border-radius: 0.25rem; background: rgba(0,0,0,.35); color: var(--ink); font: inherit; text-align: left; }
@@ -962,10 +962,9 @@ button.gpl:hover { border-color: var(--gold-dim); border-left-color: var(--cc); 
 .gempty { min-height: 1.875rem; padding: 0; border: 1px dashed rgba(107, 85, 50, .55); border-radius: 0.25rem; background: none; color: rgba(168, 159, 140, .55); font: italic 0.8125rem 'Alegreya', serif; display: flex; align-items: center; justify-content: center; }
 button.gempty { cursor: pointer; }
 button.gempty:hover, .picking button.gempty { border-color: var(--gold-dim); color: var(--gold); }
-.gwarn { margin: 0.125rem 0 0; color: #ff8b7a; font-size: 0.75rem; }
 .gpool .btn { margin-top: 0.5rem; }
 @media (max-width: 760px) { .gwrap { grid-template-columns: 1fr; } }
-@media (max-width: 560px) { .ggrid { grid-template-columns: 1fr 1fr; gap: 0.5rem; } .gbox { padding: 0.3125rem 0.375rem 0.375rem; } .ghead { gap: 0.25rem; } .gbuffs img { width: 0.9375rem; height: 0.9375rem; } }
+@media (max-width: 560px) { .ggrid { grid-template-columns: 1fr 1fr; gap: 0.5rem; } .gbox { padding: 0.3125rem 0.375rem 0.375rem; } .ghead { gap: 0.25rem; } }
 /* A real checkbox drawn like the app's tick boxes (.check) */
 .addform .tickrow { flex-direction: row; align-items: center; gap: 0.625rem; padding: 2px 0; font: 500 0.9375rem 'Alegreya', serif; color: var(--ink); cursor: pointer; }
 .tickrow input[type=checkbox] {
