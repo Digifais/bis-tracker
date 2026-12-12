@@ -5,8 +5,9 @@ Usage:  python3 -I tools/build-gear.py <cache-dir>
 
 Downloads every spec's BiS guide, reads the ranked gear tables from the guide
 markup, and looks up each item's real slot, each boss's zone and each zone's
-type through Wowhead's tooltip API. Results are cached in <cache-dir>, so a
-second run is quick. Only the standard library is used.
+type through Wowhead's tooltip API. A raid boss Wowhead has no map for gets its
+raid from the raids' loot in loot.js (tools/build-loot.py). Results are cached
+in <cache-dir>, so a second run is quick. Only the standard library is used.
 """
 import json, os, re, sys, time, urllib.request, concurrent.futures as cf
 
@@ -292,6 +293,28 @@ def zone_by_name(text):
     return next((z for name, z in ZONE_NAMES if name in text), None)
 
 
+def raid_bosses():
+    """Boss name -> raid zone, from the raids' loot in loot.js (tools/build-loot.py, softres.it), or {} without it."""
+    try:
+        text = open(os.path.join(ROOT, 'loot.js'), encoding='utf-8').read()
+        loot = json.loads(text[text.index('{'):text.rindex('}') + 1])
+    except (OSError, ValueError):
+        return {}
+    zones = {r.get('key'): r.get('zone') for r in loot.get('raids', [])}
+    return {it['b'].lower(): zones[it['r']] for it in loot.get('items', []) if it.get('b') and zones.get(it.get('r'))}
+
+
+def npc_zone(id_, d, bosses):
+    """An NPC's zone: its map on Wowhead, else NPC_ZONE, else the raid whose loot names it as a boss. Wowhead has no
+    map for some raid bosses (Onyxia, Hyjal Summit's): without this their drops would show as open world and count as
+    pre-raid gear. The tooltip's title line counts too: Valdrus Blackthorne is "The Wild King" in the raid's loot."""
+    z = (d.get('map') or {}).get('zone') or NPC_ZONE.get(id_)
+    if z:
+        return z
+    names = [d.get('name') or ''] + re.findall(r'<tr><td>([^<]+)</td></tr>', d.get('tooltip') or '')
+    return next((bosses[n.strip().lower()] for n in names if n.strip().lower() in bosses), 0)
+
+
 def item_faction(name, tooltip):
     fids = {int(x) for x in re.findall(r'faction=(\d+)', tooltip or '')}
     if fids & HORDE_FACTIONS and not fids & ALLIANCE_FACTIONS: return 'H'
@@ -437,9 +460,9 @@ def main():
     print(f'items={len(item_ids)} npcs={len(npc_ids)} quests={len(quest_ids)}', file=sys.stderr)
     items = fetch_all('item', item_ids | ench_ids['item'] | EXTRA_ITEMS)
     npcs = fetch_all('npc', npc_ids)
-    for n in npcs.values():
-        z = (n.get('map') or {}).get('zone')
-        if z: zone_ids.add(z)
+    bosses = raid_bosses()
+    npc_zones = {i: npc_zone(i, d, bosses) for i, d in npcs.items() if d}
+    zone_ids |= {z for z in npc_zones.values() if z}
     quests = fetch_all('quest', quest_ids)
     zones = fetch_all('zone', zone_ids)
     spells = fetch_all('spell', ench_ids['spell'] | EXTRA_SPELLS)
@@ -456,7 +479,7 @@ def main():
         f = item_faction(d.get('name'), tt)
         if f: meta['item'][i]['f'] = f
     for i, d in npcs.items():
-        if d: meta['npc'][i] = {'n': d.get('name', ''), 'z': (d.get('map') or {}).get('zone') or NPC_ZONE.get(i, 0)}
+        if d: meta['npc'][i] = {'n': d.get('name', ''), 'z': npc_zones.get(i, 0)}
     for i, d in zones.items():
         if not d: continue
         tt = d.get('tooltip') or ''
