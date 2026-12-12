@@ -944,7 +944,10 @@ footer.foot .footorn + .fan { margin-top: 0; padding-top: 0; border-top: 0; } /*
 .ghead small { margin-left: auto; color: var(--muted); font-size: 0.75rem; }
 .ghead.sub { margin-top: 0.5rem; }
 .ghead b { white-space: nowrap; }
-.gbuffs { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 0.125rem; } /* the party buffs, under the group */
+.gbuffs { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; margin-top: 0.25rem; padding-top: 0.3125rem; border-top: 1px solid rgba(107, 85, 50, .35); } /* the party buffs, under the group */
+.gbuffs span { margin-right: 0.25rem; font: italic 0.75rem 'Alegreya', serif; color: var(--muted); }
+.gbuffs a { display: block; line-height: 0; border-radius: 0.1875rem; }
+.gbuffs a:hover, .gbuffs a:focus-visible { box-shadow: 0 0 0 1px var(--gold); }
 .gbuffs img { width: 1.25rem; height: 1.25rem; border-radius: 0.1875rem; box-shadow: 0 0 0 1px #000; }
 .gpoolist { display: flex; flex-direction: column; gap: 0.25rem; }
 .gnone { color: var(--muted); font-size: 0.8125rem; font-style: italic; }

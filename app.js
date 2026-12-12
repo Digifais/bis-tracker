@@ -19,16 +19,14 @@
   const SU_STATUS = { yes: 'Coming', late: 'Late', maybe: 'Tentative', bench: 'Bench', no: 'Absent' };
   const SU_IN = ['yes', 'late']; // these take a spot in the raid
   const MELEE = new Set(['warrior-arms', 'warrior-fury', 'paladin-retribution', 'rogue-assassination', 'rogue-combat', 'rogue-subtlety', 'shaman-enhancement', 'druid-feral-dps', 'hunter-survival']);
-  // Buffs that only reach your own party, so they matter for raid groups
+  // Buffs that only reach your own party, so they matter for raid groups (spell: its Wowhead tooltip). In WoW: Forever
+  // Battle Shout, Trueshot Aura, Leader of the Pack, Moonkin Form and the air and earth totems reach "party or raid
+  // members" in range, so the group doesn't change them; these say "party members" (or "group members").
   const PARTY_BUFFS = [
-    { name: 'Battle Shout', icon: 'ability_warrior_battleshout', has: x => x.cls === 'warrior' },
-    { name: 'Shaman totems', icon: 'spell_nature_windfury', has: x => x.cls === 'shaman' },
-    { name: 'Paladin aura', icon: 'spell_holy_devotionaura', has: x => x.cls === 'paladin' },
-    { name: 'Trueshot Aura (Marksmanship)', icon: 'ability_trueshot', has: x => x.cls === 'hunter' && x.spec === 'marksmanship' },
-    { name: 'Leader of the Pack (Feral)', icon: 'spell_nature_unyeildingstamina', has: x => x.cls === 'druid' && x.spec === 'feral' },
-    { name: 'Moonkin Aura (Balance)', icon: 'spell_nature_forceofnature', has: x => x.cls === 'druid' && x.spec === 'balance' },
-    { name: 'Vampiric Embrace (Shadow)', icon: 'spell_shadow_unsummonbuilding', has: x => x.cls === 'priest' && x.spec === 'shadow' },
-    { name: 'Blood Pact (imp)', icon: 'spell_shadow_bloodboil', has: x => x.cls === 'warlock' },
+    { name: 'Paladin aura (Devotion, Retribution or Concentration)', icon: 'spell_holy_devotionaura', spell: 10293, has: x => x.cls === 'paladin' },
+    { name: 'Shaman water totems (Mana Spring, Healing Stream, Mana Tide)', icon: 'spell_nature_manaregentotem', spell: 10497, has: x => x.cls === 'shaman' },
+    { name: 'Vampiric Embrace (Shadow)', icon: 'spell_shadow_unsummonbuilding', spell: 15286, has: x => x.cls === 'priest' && x.spec === 'shadow' },
+    { name: 'Blood Pact (imp)', icon: 'spell_shadow_bloodboil', spell: 11767, has: x => x.cls === 'warlock' },
   ];
   const CLOSE_OPTS = [0, 1, 2, 4, 12, 24, 48]; // sign-ups close this many hours before the start
   const closeLabel = h => (!h ? 'at the start' : h < 24 ? `${h} hour${h > 1 ? 's' : ''} before` : `${h / 24} day${h > 24 ? 's' : ''} before`);
@@ -2627,11 +2625,11 @@
         <div class="ghead"><b>Group ${g}</b><small>${list.length}/5</small></div>
         ${list.map(chip).join('')}
         ${Array.from({ length: empty }, () => (off ? `<button type="button" class="gempty" data-act="gslot" data-g="${g}">${sel ? 'Place here' : 'Empty'}</button>` : '<div class="gempty">Empty</div>')).join('')}
-        ${buffs.length ? `<div class="gbuffs">${buffs.map(b => `<img src="${ICON(b.icon, 'small')}" alt="${esc(b.name)}" title="${esc(b.name)}">`).join('')}</div>` : ''}
+        ${buffs.length ? `<div class="gbuffs"><span>Party buffs</span>${buffs.map(b => `<a href="${WOWHEAD}/spell=${b.spell}" target="_blank" rel="noopener" draggable="false" aria-label="${esc(b.name)}"><img src="${ICON(b.icon, 'small')}" alt=""></a>`).join('')}</div>` : ''}
       </div>`;
     }).join('');
     if (!off) {
-      return `<p class="fineprint">The groups your officers made for this raid.${myGroup(e) ? ` You're in <b>group ${myGroup(e)}</b>.` : ''} The icons under a group are the buffs that only reach that party.</p>
+      return `<p class="fineprint">The groups your officers made for this raid.${myGroup(e) ? ` You're in <b>group ${myGroup(e)}</b>.` : ''} Party buffs only reach the players in that group: hover an icon for what it does.</p>
         <div class="ggrid">${boxes}</div>`;
     }
     const free = lu.raid.filter(x => !comp.groups[x.uid]);
@@ -2643,7 +2641,7 @@
         <button type="button" class="btn sm ${comp.pub ? 'dark' : ''}" data-act="gpub">${comp.pub ? 'Hide from members' : 'Publish to members'}</button>
       </div>
       <p class="fineprint">${sel ? `Now click an empty spot, or another player to swap the two${comp.groups[sel] ? ', or Take out of the group' : ''}. Click the same player again to cancel.`
-        : 'Drag players into a group, or click a player and then a spot. Click two players to swap them. The icons under a group are the buffs that only reach that party.'}</p>
+        : 'Drag players into a group, or click a player and then a spot. Click two players to swap them. Party buffs only reach the players in that group: hover an icon for what it does.'}</p>
       <div class="gwrap${sel ? ' picking' : ''}">
         <div class="gpool" data-g="0">
           <div class="ghead"><b>Not in a group</b><small>${free.length}</small></div>
