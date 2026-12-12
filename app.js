@@ -1276,10 +1276,11 @@
       return false;
     });
   }
-  // The guide's pre-raid list for the spec, for the character's faction and under its rules (Settings)
+  // The guide's whole pre-raid list for the spec, for the character's faction. The character's rules (Settings) don't
+  // narrow it: the sim weighs every item, PvP and crafted ones too.
   function prePool(c) {
     const sp = SPECS[specKey(c)], fac = factionOf(c);
-    return (sp ? sp.items : []).filter(i => (!i.fac || i.fac === fac) && !isExcluded({ cat: CAT_OF[i.src.k] || null }, c));
+    return (sp ? sp.items : []).filter(i => !i.fac || i.fac === fac);
   }
   function bisPool(c, rec) {
     const out = new Map();
@@ -1287,6 +1288,11 @@
     for (const i of prePool(c)) out.set(i.id, Object.assign(out.get(i.id) || { id: i.id, from: 'pre' }, { slot: i.slot }));
     return [...out.values()];
   }
+  // The items a search chose from, as a short checksum, so a result found from other items says so
+  const poolSig = pool => pool.map(p => p.id).sort((a, b) => a - b).join(',').split('')
+    .reduce((h, ch) => Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0, 2166136261).toString(36);
+  // A result from before BiSbound v86 has no checksum; its search left out what the character's rules hide
+  const ruledOut = c => prePool(c).some(i => isExcluded({ cat: CAT_OF[i.src.k] || null }, c));
   // The guide's enchants, by WoWSims slot: an item gets yours where it fits, else these
   function bisEnchants(c) {
     const out = {};
@@ -1380,7 +1386,7 @@
     if (!pool.length) return;
     const metric = bisMetric(c);
     const job = `${simKey(c)}#${Date.now()}`;
-    BIS = { key: simKey(c), store: bisKey(c), name: c.name, job, stage: 'load', t0: Date.now(), base: kind, sig: JSON.stringify(gear), setAt: rec.at, metric, n: pool.length };
+    BIS = { key: simKey(c), store: bisKey(c), name: c.name, job, stage: 'load', t0: Date.now(), base: kind, sig: JSON.stringify(gear), setAt: rec.at, metric, n: pool.length, pool: poolSig(pool) };
     render();
     try {
       await engineReady();
@@ -1419,7 +1425,7 @@
     const st = x => ({ s: nums(x && x.s), p: nums(x && x.p) });
     const res = {
       at: Date.now(), base: r.base, sig: r.sig, setAt: r.setAt, metric: r.metric,
-      v0: num(m.v0), v: num(m.v), e: num(m.err), set, two: !!m.twoHand, runners, meta, suffixes, n: r.n,
+      v0: num(m.v0), v: num(m.v), e: num(m.err), set, two: !!m.twoHand, runners, meta, suffixes, n: r.n, pool: r.pool,
       // how WoWSims found it: its Batches, and its Simulate's seed and precision for the two numbers
       rounds: num(m.rounds), batches: num(m.batches), runs: num(m.iterations), seed: num(m.seed), target: num(m.target),
       stats: { base: st(m.stats && m.stats.base), set: st(m.stats && m.stats.set) },
@@ -1483,7 +1489,7 @@
         + bisResults(c, rec);
     }
     return `<section class="simrank" aria-labelledby="simrank-h">${head}
-      <p class="hint">Builds the gear set with the most ${M} from your own gear, the drops from ${raids} that you can use, and the guide's pre-raid list for ${esc(specLabel(c.cls, c.spec))}. Every choice is made by WoWSims' own Batch, run in this browser, so you don't have to wait for the guides.</p>
+      <p class="hint">Builds the gear set with the most ${M} from your own gear, the drops from ${raids} that you can use, and the guide's whole pre-raid list for ${esc(specLabel(c.cls, c.spec))}, whatever your rules under Settings. Every choice is made by WoWSims' own Batch, run in this browser, so you don't have to wait for the guides.</p>
       ${body}
     </section>`;
   }
@@ -1655,6 +1661,7 @@
     const base = bisBase(c, res.base, rec);
     const changed = JSON.stringify(base) !== res.sig;
     const stale = res.setAt && rec.at > res.setAt;
+    const moved = res.pool ? res.pool !== poolSig(bisPool(c, rec)) : ruledOut(c); // other items to choose from now
     const from = BIS_BASES[res.base] ? BIS_BASES[res.base][1] : 'your gear';
     const d = res.v != null && res.v0 != null ? res.v - res.v0 : null;
     const owned = ownedIds(c);
@@ -1663,7 +1670,7 @@
     const same = res.set.every((x, n) => (x ? x.id : 0) === (base[n] ? base[n].id : 0));
     return `<div class="rankres">
       <p class="rank-sum"><b class="bis-v">${res.v != null ? fmtN(res.v) : '?'} ${M}</b>${d != null ? ` <span class="${d > 0 ? 'up' : 'same'}">${signed(d)}${res.v0 ? ` (${d >= 0 ? '+' : '−'}${Math.abs((100 * d) / res.v0).toFixed(1)}%)` : ''}</span> over ${esc(from)} (${fmtN(res.v0)} ${M}${res.e != null ? `, ±${fmtN(Z95 * res.e)}` : ''})` : ''}.
-        Found ${ago(res.at)}${res.batches ? ` with ${res.batches} WoWSims ${res.batches === 1 ? 'Batch' : 'Batches'} in ${plural(res.rounds || 1, 'round')} (${Number(res.runs || 0).toLocaleString('en')} runs)` : ''}.${changed ? ` <b class="warn">${esc(from[0].toUpperCase() + from.slice(1))} changed since: find it again.</b>` : ''}${stale ? ' <b class="warn">Your WoWSims settings changed since: find it again.</b>' : ''}${res.seed ? '' : ' <b class="warn">Found by an older BiSbound: find it again for WoWSims\' own Batch.</b>'}</p>
+        Found ${ago(res.at)}${res.batches ? ` with ${res.batches} WoWSims ${res.batches === 1 ? 'Batch' : 'Batches'} in ${plural(res.rounds || 1, 'round')} (${Number(res.runs || 0).toLocaleString('en')} runs)` : ''}.${changed ? ` <b class="warn">${esc(from[0].toUpperCase() + from.slice(1))} changed since: find it again.</b>` : ''}${stale ? ' <b class="warn">Your WoWSims settings changed since: find it again.</b>' : ''}${moved ? ' <b class="warn">The items to choose from changed since: find it again.</b>' : ''}${res.seed ? '' : ' <b class="warn">Found by an older BiSbound: find it again for WoWSims\' own Batch.</b>'}</p>
       ${res.seed ? `<p class="hint">Both ${M} numbers are WoWSims' Simulate, at its standard precision (±${res.target || 0.1}%) with RNG seed <b>${res.seed}</b>. To see them in WoWSims: load this gear in the sim below${res.link ? `, which brings the settings it was simmed with (the ones you exported to BiSbound, with ${esc((RACES[c.race] || {}).name || 'your race')} as the race)` : ''}, enter ${res.seed} under ⚙ → Fixed RNG seed, and click Simulate. ${res.link ? 'It' : `With the settings you exported to BiSbound, and ${esc((RACES[c.race] || {}).name || 'your race')} as the race, it`} shows the same ${res.v != null ? res.v.toFixed(2) : '?'} ${M}${res.v0 != null ? ` (and ${res.v0.toFixed(2)} for ${esc(from)})` : ''}. Set the seed back to 0 afterwards, WoWSims' usual new seed per click.</p>` : ''}
       ${same ? `<p class="hint">Nothing from the raids or the pre-raid list beats ${esc(from)}.</p>` : ''}
       ${bare >= 3 ? `<p class="warn">${plural(bare, 'slot')} of ${esc(from)} ${bare === 1 ? 'is' : 'are'} empty, so anything for ${bare === 1 ? 'it' : 'them'} looks like a big gain. Tick your gear on the Character tab, or start from the gear in your WoWSims settings.</p>` : ''}
