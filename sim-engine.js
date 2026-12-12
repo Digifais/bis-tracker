@@ -4,8 +4,9 @@
  * its worker (sim_worker.js, which carries Go's wasm_exec.js) and its item database (db.json), loaded from wowsims.com
  * the way wowsims.com loads them itself. The Sim tab puts this script in a frame of its own (srcdoc) with
  * sandbox="allow-scripts" and without allow-same-origin, so all of that runs in an opaque origin: it can't read
- * BiSbound's storage, cookies or guild login. It talks to BiSbound through postMessage only: WoWSims settings, gear and
- * the items to choose from in; progress, the gear set, its stats and WoWSims' link to it out.
+ * BiSbound's storage, cookies or guild login. It talks to BiSbound through postMessage only: WoWSims settings, gear, the
+ * items to choose from and the Batches BiSbound kept from earlier searches in; progress, each Batch it runs, the gear
+ * set, its stats and WoWSims' link to it out.
  *
  * It builds the gear set that sims best from your gear, the raids' drops and the guide's pre-raid list, and every choice
  * in it is made by WoWSims' Batch: the ranking wowsims.com's Batch tab runs, in WoWSims' own engine (bulkRankingOpen,
@@ -20,7 +21,8 @@
  * RNG seed, Simulate there shows the same numbers.
  * Speed: the blocks run on every worker but one, which holds WoWSims' sessions and decides each round the moment its
  * blocks are in, so the workers run few blocks ahead that a decision then throws away. Iteration i of a run is seeded
- * seed + i whatever block it is in, so how the blocks are spread changes nothing in the result.
+ * seed + i whatever block it is in, so how the blocks are spread changes nothing in the result. A Batch run in an
+ * earlier search, with everything that goes into it the same (see KEY_V), isn't run again: its result comes back as kept.
  */
 (() => {
   'use strict';
@@ -40,13 +42,18 @@
   const TARGET_PCT = 0.1;
   const PRECISION_METRIC = { dps: 'PrecisionMetricDps', hps: 'PrecisionMetricHps', tps: 'PrecisionMetricTps' };
   const BLOCK = 100; // ROUND_BLOCK_ITERATIONS: a lane's block k runs iterations 100·k to 100·k + 99, at the seed + 100·k
+  // A Batch's result is fixed by what goes into it: WoWSims' engine, the request (settings, items, seed, precision) and
+  // the gear sets. BiSbound keeps each one in the browser under a key made of all of that, so a search that comes to a
+  // Batch it ran before (the same search again, one after Cancel, or after a change elsewhere) takes that result as it
+  // was. KEY_V changes when BiSbound changes how a Batch runs in a way the key doesn't see.
+  const KEY_V = 'batch1';
   const READ_ERROR = "WoWSims couldn't read the request. Export your settings from WoWSims again and paste them here; if that doesn't help, WoWSims has changed and BiSbound needs an update.";
   const STOPPED = 'The WoWSims engine stopped. Reload the page to try again.';
 
   const post = m => parent.postMessage(Object.assign({ bb: 'simengine' }, m), '*');
   // workers: the ones that run blocks of iterations; session: one more, for WoWSims' sessions and round decisions, so a
   // round is decided the moment its blocks are in instead of after a block that worker is running
-  let db = null, workers = [], session = null, booting = null, seq = 0;
+  let db = null, workers = [], session = null, booting = null, seq = 0, engineId = '';
   const queue = [], cancelled = new Set();
   const SESSION = 'session';
 
@@ -68,6 +75,7 @@
       }
       const [bytes, data] = await Promise.all([loadEngine(), loadDb()]);
       db = data;
+      engineId = hashBytes(bytes);
       const module = await WebAssembly.compile(bytes);
       readSchema(bytes);
       // a core left for the page; each worker holds its own copy of the engine (about 75 MB), so fewer on a small phone.
@@ -622,6 +630,30 @@
     return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
   }
   const seedOf = hash => Number('0x' + hash.slice(0, 8)) || 1;
+  // Keys for the Batches kept: two 53-bit hashes (cyrb53) of a text, and one of the engine's bytes, by 32-bit word
+  function cyrb53(str, seed) {
+    let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  }
+  const hashKey = str => cyrb53(str, 1) + '.' + cyrb53(str, 2);
+  function hashBytes(bytes) {
+    const n = bytes.length >> 2;
+    const w = bytes.byteOffset % 4 ? new Int32Array(bytes.slice(0, n * 4).buffer) : new Int32Array(bytes.buffer, bytes.byteOffset, n);
+    let h1 = 0xdeadbeef ^ bytes.length, h2 = 0x41c6ce57;
+    for (let i = 0; i < n; i++) {
+      h1 = Math.imul(h1 ^ w[i], 2654435761);
+      h2 = Math.imul(h2 ^ w[i], 1597334677);
+    }
+    for (let i = n * 4; i < bytes.length; i++) h1 = Math.imul(h1 ^ bytes[i], 2654435761);
+    return cyrb53(`${h1}.${h2}`, 3);
+  }
   // A sharpening stone or weightstone follows the weapon, as a Batch candidate's does (adjustCandidateImbues in
   // sim/core/bulk/weapons.go): a stone for axes, daggers, polearms and swords, a weightstone for fists, maces and staves.
   const STONE = 12404, WEIGHTSTONE = 12643, SHARP = [1, 2, 6, 9], BLUNT = [3, 4, 8];
@@ -818,7 +850,8 @@
   // lane still in runs its block of 100 iterations at the same seeds, and the session reads their values and says which
   // lanes leave and when it's done (runConcurrentBulkSim in ui/sim/wasm/bulk_sim/index.ts, on runLanes). gears: the
   // baseline, then the candidates, as 17 slots.
-  async function batch(job, s, player, gears, kind, onRound) {
+  // known: the Batches kept from earlier searches, by key. A Batch in it isn't run: it comes back as { hit }.
+  async function batch(job, s, player, gears, kind, onRound, known) {
     const specs = gears.map(equipment), json = specs.map(g => JSON.stringify(g));
     // wowsims.com's seed for a Batch of gear sets it's given: its content, hashed (sim.ts, runBulkSim)
     const seed = seedOf(hashString(hashString(json[0]) + hashString('{}') + hashString(json.slice(1).join(','))));
@@ -829,6 +862,10 @@
       requestId: id, type: 'SimTypeIndividual', raid, encounter: s.encounter || {},
       simOptions: { iterations: 0, randomSeed: String(seed), saveAllValues: true, precision: { targetErrorPct: TARGET_PCT, metric: PRECISION_METRIC[kind] || PRECISION_METRIC.dps } },
     };
+    // everything the ranking depends on; the request's ID is only a name
+    const key = engineId ? hashKey([KEY_V, engineId, kind, JSON.stringify(Object.assign({}, baseRequest, { requestId: '' })), ...json].join('\n')) : '';
+    const hit = key && known && known.get(key);
+    if (hit && hit.r.every(x => x[0] < specs.length - 1)) return { seed, key, hit };
     const W = workers.filter(wk => !wk.dead).length;
     const opened = await ask('bulkRankingOpen', { session: id, workers: W, request: { requestId: id, baseRequest, candidates: specs.slice(1).map((gear, index) => ({ index, gear })) } },
       '.proto.BulkRankingOpenRequest', '.proto.BulkRankingOpenResult', job, SESSION);
@@ -870,7 +907,7 @@
           return { leave: d.leave || [], end: !!d.end };
         });
       if (!result) throw new Error("WoWSims' Batch ended with no result.");
-      return { result, seed };
+      return { result, seed, key };
     } finally {
       call('bulkRankingClose', enc('.proto.BulkRankingCloseRequest', { session: id }), job, SESSION).catch(() => {});
     }
@@ -1048,6 +1085,12 @@
 
     // each Batch once per baseline and candidates: the same gear sets give the same seed, and so the same ranking
     const memo = new Map(), bad = new Set(), failed = new Set();
+    // and the ones kept from earlier searches, as BiSbound sends them: { b: baseline, r: [[candidate, mean, paired error]], it: runs }
+    const known = new Map();
+    for (const [k, e] of Object.entries(m.known && typeof m.known === 'object' ? m.known : {})) {
+      if (e && Number.isFinite(e.b) && Number.isInteger(e.it) && e.it >= 0 && Array.isArray(e.r)
+        && e.r.every(x => Array.isArray(x) && Number.isInteger(x[0]) && x[0] >= 0 && Number.isFinite(x[1]) && Number.isFinite(x[2]))) known.set(k, e);
+    }
     let batches = 0, iterations = 0, last = 0;
     const rank = async (S, list, label) => {
       for (;;) {
@@ -1057,17 +1100,26 @@
         if (memo.has(id)) return memo.get(id);
         try {
           let it = 0;
-          const { result } = await batch(job, s, player, [S, ...list].map(gearOf), kind, (d, round, lanes) => {
+          const { result, key, hit } = await batch(job, s, player, [S, ...list].map(gearOf), kind, (d, round, lanes) => {
             it += lanes * BLOCK;
             const now = Date.now();
             if (now - last < 250 && !d.end) return;
             last = now;
             post(Object.assign({ op: 'progress', job, stage: 'batch', sets: list.length + 1, lanes, it, workers: workers.filter(wk => !wk.dead).length }, label));
-          });
+          }, known);
+          let base, rows; // rows: [candidate, mean, paired error]
+          if (hit) {
+            ({ b: base, r: rows, it } = hit);
+            post({ op: 'cache', job, key }); // used again
+          } else {
+            const avg = r => Number((r && r.dpsMetrics && r.dpsMetrics.avg) || 0);
+            base = avg(result.baseline);
+            rows = (result.topResults || []).map(r => [Number(r.candidateIndex) || 0, avg(r), Number(r.pairedErrorToBaseline) || 0]);
+            if (key) post({ op: 'cache', job, key, entry: { b: base, r: rows, it } });
+          }
           iterations += it;
           batches++;
-          const avg = r => Number((r && r.dpsMetrics && r.dpsMetrics.avg) || 0);
-          const out = { base: avg(result.baseline), rows: (result.topResults || []).map(r => ({ keys: list[Number(r.candidateIndex) || 0], avg: avg(r), err: Number(r.pairedErrorToBaseline) || 0 })) };
+          const out = { base, rows: rows.map(([i, avg, err]) => ({ keys: list[i], avg, err })) };
           memo.set(id, out);
           return out;
         } catch (err) {

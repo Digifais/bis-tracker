@@ -1187,6 +1187,43 @@
     return s && typeof s === 'object' && typeof s.json === 'string' ? s : null;
   }
   const readBis = c => bisMem.get(simKey(c)) || simStore.get(bisKey(c));
+  // WoWSims' Batches the engine has run, by the key it gives each one (made of everything the Batch depends on: see KEY_V
+  // in sim-engine.js), so a later search takes them as they were instead of simming them again: { key: [last used, entry] }.
+  // The BIS_KEEP most recently used stay, about 250 characters each.
+  const BIS_KEEP = 2000, bisKeptKey = `${LS}.simbatches`;
+  let bisKept = null;
+  function bisKeep() {
+    if (!bisKept) {
+      const v = simStore.get(bisKeptKey);
+      bisKept = v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    }
+    return bisKept;
+  }
+  function bisKeepSave() {
+    if (wiping) return;
+    const kept = bisKeep(), stored = simStore.get(bisKeptKey); // and what another tab kept meanwhile
+    if (stored && typeof stored === 'object') for (const [k, v] of Object.entries(stored)) if (Array.isArray(v) && (!kept[k] || kept[k][0] < v[0])) kept[k] = v;
+    const all = Object.entries(kept);
+    if (all.length > BIS_KEEP) bisKept = Object.fromEntries(all.sort((a, b) => b[1][0] - a[1][0]).slice(0, BIS_KEEP));
+    if (!simStore.set(bisKeptKey, bisKept)) { // storage full: the older half goes
+      bisKept = Object.fromEntries(Object.entries(bisKept).sort((a, b) => b[1][0] - a[1][0]).slice(0, Object.keys(bisKept).length >> 1));
+      simStore.set(bisKeptKey, bisKept);
+    }
+  }
+  // the engine's word on a Batch: one it ran (with its entry), or one it took from the kept ones
+  function bisRemember(m) {
+    const k = typeof m.key === 'string' && /^[0-9a-z]{1,12}\.[0-9a-z]{1,12}$/.test(m.key) ? m.key : '';
+    if (!k) return;
+    const kept = bisKeep(), e = m.entry, fin = Number.isFinite;
+    if (!e) {
+      if (kept[k]) kept[k][0] = Date.now(); // saved with the next one
+      return;
+    }
+    if (typeof e !== 'object' || !fin(e.b) || !Number.isInteger(e.it) || e.it < 0 || !Array.isArray(e.r) || e.r.length > 100
+      || !e.r.every(x => Array.isArray(x) && Number.isInteger(x[0]) && x[0] >= 0 && fin(x[1]) && fin(x[2]))) return;
+    kept[k] = [Date.now(), { b: e.b, r: e.r.map(x => [x[0], x[1], x[2]]), it: e.it }];
+    bisKeepSave();
+  }
 
   // A pasted WoWSims export, checked: the right class and sim, a rotation the engine can run, and a fight.
   function readSimSettings(c, text) {
@@ -1323,6 +1360,8 @@
         BIS.set = typeof m.set === 'string' ? m.set.slice(0, 60) : '';
       }
       drawBisProgress();
+    } else if (m.op === 'cache') {
+      bisRemember(m);
     } else if (m.op === 'result') {
       bisDone(m);
     } else if (m.op === 'error' && m.message !== 'cancelled') {
@@ -1353,7 +1392,7 @@
     engine.frame.contentWindow.postMessage({
       bb: 'bisbound', op: 'bis', job, settings: r.s, gear, pool, enchants: bisEnchants(c), race: SIM_RACE[c.race] || 0,
       faction: factionOf(c) === 'A' ? 1 : 2, // WoWSims' Faction (proto/common.proto)
-      metric,
+      metric, known: Object.fromEntries(Object.entries(bisKeep()).map(([k, v]) => [k, v[1]])),
     }, '*');
   }
   function cancelBis() {
@@ -1388,6 +1427,7 @@
       missing: ids(m.missing), random: ids(m.random), unknown: ids(m.unknownWorn), failed: ids(m.failed),
     };
     if (simStore.set(r.store, res)) bisMem.delete(r.key); else bisMem.set(r.key, res);
+    bisKeepSave(); // with when its Batches were last used
     BIS = null;
     render();
     toast(`Found ${esc(r.name)}'s best raid gear`);
@@ -1477,7 +1517,7 @@
       </div>
       ${running ? '' : `<div class="rankopts">
         <button class="btn" data-act="bisrun"${other || !n ? ' disabled' : ''}>${readBis(c) ? 'Find it again' : 'Find my best gear'}</button>
-        <span class="hint">${plural(n, 'item')} to choose from. Takes several minutes.</span>
+        <span class="hint">${plural(n, 'item')} to choose from. Takes several minutes the first time: BiSbound keeps what it simmed, so the next search only sims what changed.</span>
         ${other ? `<span class="hint">Busy with ${esc(other.name)}'s gear.</span>` : ''}
       </div>`}`;
   }
@@ -1488,7 +1528,7 @@
         <span class="rankprog-text">${esc(bisProgressText(r))}</span>
         <button class="btn dark sm" data-act="bisstop">Cancel</button>
       </div>
-      <p class="hint">Keep this tab open and in front: browsers slow down tabs in the background.</p>`;
+      <p class="hint">Keep this tab open and in front: browsers slow down tabs in the background. Cancel keeps the Batches done so far, and the next search picks up from there.</p>`;
   }
 
   /* the result: the gear, the next best per slot, and the stats */
