@@ -1164,9 +1164,10 @@
   const LOOT_BY_ID = new Map(LOOT.items.map(e => [e.id, e]));
   const SITE_V = (() => { try { return new URL(document.currentScript.src).searchParams.get('v') || ''; } catch { return ''; } })();
   const RANK_IT = [[500, 'Quick (500 runs)'], [1000, 'Normal (1,000 runs)'], [3000, 'Precise (3,000 runs)']];
-  const RANK_BASES = { // [in the list, in a sentence]
+  const RANK_BASES = { // [in the list, in a sentence]; the first is the exact one (random suffixes too)
+    export: ['The gear in my WoWSims settings', 'the gear in your WoWSims settings'],
     worn: ['What I wear in the game', 'what you wear in the game'], gear: ['My ticked gear', 'your ticked gear'],
-    goal: ['My BiS goal', 'your BiS goal'], export: ['The gear in my WoWSims settings', 'the gear in your WoWSims settings'],
+    goal: ['My BiS goal', 'your BiS goal'],
   };
   const SIM_SLOT_NAMES = ['Head', 'Neck', 'Shoulders', 'Back', 'Chest', 'Wrists', 'Hands', 'Waist', 'Legs', 'Feet', 'Ring 1', 'Ring 2', 'Trinket 1', 'Trinket 2', 'Main hand', 'Off hand', 'Ranged'];
   const rankMetric = c => ({ healer: 'hps', tank: 'tps' }[(SPECS[specKey(c)] || {}).role] || 'dps');
@@ -1210,7 +1211,7 @@
     const c = C, r = readSimSettings(c, text);
     if (r.error) { UI.simsetErr = r.error; render(); return; }
     const old = simSet(c) || {};
-    const rec = { json: JSON.stringify(r.s), at: Date.now(), sum: r.sum, it: old.it || 1000, raids: old.raids || null, base: old.base || (c.worn ? 'worn' : 'gear') };
+    const rec = { json: JSON.stringify(r.s), at: Date.now(), sum: r.sum, it: old.it || 1000, raids: old.raids || null, base: old.base || 'export' }; // that gear is exact (random suffixes too), as WoWSims sims it
     if (!simStore.set(simSetKey(c), rec)) { UI.simsetErr = "This browser didn't let BiSbound save them (its storage is full or blocked)."; render(); return; }
     UI.simsetErr = '';
     UI.simsetEdit = false;
@@ -1243,13 +1244,17 @@
       try { items = JSON.parse(rec.json).player.equipment.items || []; } catch { /* none */ }
       return Array.from({ length: 17 }, (_, n) => {
         const x = items[n], id = x && Number(x.id);
-        return id ? (Number(x.enchant) ? { id, enchant: Number(x.enchant) } : { id }) : null;
+        if (!id) return null;
+        const g = { id };
+        if (Number(x.randomSuffix)) g.randomSuffix = Number(x.randomSuffix); // "of the Owl": its stats count
+        if (Number(x.enchant)) g.enchant = Number(x.enchant);
+        return g;
       });
     }
     if (base === 'worn' && c.worn) return wornSlots(c);
     return simSlots(c, base === 'goal');
   }
-  const rankBaseKind = (c, rec) => (rec.base === 'worn' && !c.worn ? 'gear' : RANK_BASES[rec.base] ? rec.base : 'gear');
+  const rankBaseKind = (c, rec) => (rec.base === 'worn' && !c.worn ? 'export' : RANK_BASES[rec.base] ? rec.base : 'export');
 
   /* the engine's frame */
   let RANK = null;   // the ranking that runs: { key, job, stage, done, total, … }, or { key, error } when it failed
@@ -1339,6 +1344,7 @@
     const res = {
       at: Date.now(), base: r.base, sig: r.sig, setAt: r.setAt, metric: r.metric, it: num(m.iterations) || r.it,
       v: num(m.baseline && m.baseline.v), n: r.n, rows, missing: ids(m.missing), unknown: ids(m.unknownWorn),
+      worn: ids(m.worn), offhand: ids(m.offhand),
     };
     if (simStore.set(r.store, res)) rankMem.delete(r.key); else rankMem.set(r.key, res);
     RANK = null;
@@ -1505,7 +1511,7 @@
         <span class="slot q${q}"><img src="${ICON(e.i)}" alt="" loading="lazy"></span>
         <div class="rtext">
           <div class="ititle"><a class="iname q${q}" href="${WOWHEAD}/item=${e.id}" target="_blank" rel="noopener">${esc(e.n)}</a></div>
-          <div class="isrc"><span class="chip">${esc(simSlotName(c, r.slot))}</span><span>${esc(raid)} · ${esc(e.b || '')}</span>${e.tn ? `<span>token: ${esc(e.tn)}</span>` : ''}${old ? `<span>in place of ${esc(old)}</span>` : ''}${r.note === 'nooh' ? '<span class="warn">with nothing in your off hand</span>' : ''}</div>
+          <div class="isrc"><span class="chip">${esc(simSlotName(c, r.slot))}</span><span>${esc(raid)}${e.b ? ` · ${esc(e.b)}` : ''}</span>${e.tn ? `<span>token: ${esc(e.tn)}</span>` : ''}${old ? `<span>in place of ${esc(old)}</span>` : ''}${r.note === 'nooh' ? '<span class="warn">with nothing in your off hand</span>' : ''}</div>
         </div>
         <div class="rgain ${cls}"><b>${signed(r.d)}</b><small>${M}${res.v ? ` · ${r.d >= 0 ? '+' : '−'}${Math.abs((100 * r.d) / res.v).toFixed(1)}%` : ''}${r.e != null ? ` · ±${fmt(m2)}` : ''}</small></div>
       </div>`;
@@ -1519,6 +1525,8 @@
       ${inSel.length > ups.length ? `<button class="toggle" data-act="rankall" aria-pressed="${!!UI.rankAll}"><span class="check ${UI.rankAll ? 'on' : ''}">✓</span> Also show the ${inSel.length - ups.length} that don't beat it</button>` : ''}
       ${bad.length ? `<p class="hint">${plural(bad.length, 'drop')} couldn't be simmed: ${names(bad.map(r => r.id))} (${esc(bad[0].error)}).</p>` : ''}
       ${res.missing && res.missing.length ? `<p class="hint">Not in WoWSims' database yet, so not ranked: ${names(res.missing)}.</p>` : ''}
+      ${res.offhand && res.offhand.length ? `<p class="hint">Not ranked, because they go in the off hand and your gear has a two-hander: ${names(res.offhand)}.</p>` : ''}
+      ${res.worn && res.worn.length ? `<p class="hint">Already in your gear: ${names(res.worn)}.</p>` : ''}
       ${res.unknown && res.unknown.length ? `<p class="hint">WoWSims doesn't know ${names(res.unknown)} from your gear yet, so ${res.unknown.length === 1 ? 'that slot was' : 'those slots were'} simmed empty.</p>` : ''}
     </div>`;
   }

@@ -19,6 +19,8 @@
   const SIM_ITEM = ['id', 'name', 'type', 'armorType', 'weaponType', 'handType', 'rangedWeaponType', 'qualityModifier', 'weaponSpeed',
     'setName', 'setId', 'scalingOptions', 'itemEffects', 'limitCategory', 'unique', 'pseudoStats', 'classAllowlist', 'spellSchool'];
   const SIM_ENCHANT = ['effectId', 'name', 'type', 'stats', 'enchantEffects', 'enchantType', 'extraTypes', 'pseudoStats', 'weaponDamage', 'procKind'];
+  // and of ItemRandomSuffix (proto/common.proto): the "of the Owl" part of an item, with its stats
+  const SIM_SUFFIX = ['id', 'name', 'stats', 'pseudoStats', 'reducedCasterDps'];
   // Items the sim reads for a party buff or a debuff (Darkspear, Armor Shatter, Puncture Armor: ui/sim/proto/buff_items.ts)
   const BUFF_ITEMS = [12802, 12798, 13204, 13286, 9485];
   const ENCHANTING = 3; // Profession.Enchanting: only an enchanter keeps ring enchants
@@ -73,8 +75,8 @@
       for (const x of list || []) if (x && x[key] != null && !m.has(x[key])) m.set(x[key], x);
       return m;
     };
-    return { items: by(j.items, 'id'), enchants: by(j.enchants, 'effectId'), consumables: by(j.consumables, 'id'),
-      effects: by(j.spellEffects, 'id'), randProp: j.itemEffectRandPropPoints || [] };
+    return { items: by(j.items, 'id'), enchants: by(j.enchants, 'effectId'), suffixes: by(j.randomSuffixes, 'id'),
+      consumables: by(j.consumables, 'id'), effects: by(j.spellEffects, 'id'), randProp: j.itemEffectRandPropPoints || [] };
   }
   // A worker made from a blob (a page in an opaque origin can't start one from wowsims.com's URL), which loads
   // wowsims.com's worker script and is handed the compiled engine when it asks for it.
@@ -171,16 +173,20 @@
     return { consumables: [...found.values()], spellEffects: [...effects.values()] };
   }
   function database(gear, player) {
+    const all = [...gear, ...((player.itemSwap && player.itemSwap.items) || [])];
     const itemIds = new Set([...ids(gear), ...ids(player.itemSwap && player.itemSwap.items), ...BUFF_ITEMS]);
-    const enchantIds = new Set([...gear, ...((player.itemSwap && player.itemSwap.items) || [])].map(x => x && x.enchant).filter(Boolean));
+    const enchantIds = new Set(all.map(x => x && x.enchant).filter(Boolean));
+    const suffixIds = new Set(all.map(x => x && Number(x.randomSuffix)).filter(Boolean));
     return Object.assign({
       items: [...itemIds].map(i => db.items.get(i)).filter(Boolean).map(it => pick(it, SIM_ITEM)),
+      randomSuffixes: [...suffixIds].map(r => db.suffixes.get(r)).filter(Boolean).map(r => pick(r, SIM_SUFFIX)),
       enchants: [...enchantIds].map(e => db.enchants.get(e)).filter(Boolean).map(e => pick(e, SIM_ENCHANT)),
       itemEffectRandPropPoints: db.randProp,
     }, consumablesOf(player.consumables));
   }
   function request(s, player, gear, iterations, seed) {
-    const p = Object.assign({}, player, { equipment: { items: gear.map(x => (x ? (x.enchant ? { id: x.id, enchant: x.enchant } : { id: x.id }) : {})) } });
+    const spec = x => Object.assign({ id: x.id }, x.randomSuffix ? { randomSuffix: x.randomSuffix } : {}, x.enchant ? { enchant: x.enchant } : {});
+    const p = Object.assign({}, player, { equipment: { items: gear.map(x => (x ? spec(x) : {})) } });
     p.database = database(gear, p);
     return JSON.stringify({
       requestId: 'bisbound-' + seq,
@@ -294,13 +300,17 @@
         return null;
       }
       const enchant = Number(x.enchant) && db.enchants.has(Number(x.enchant)) && (enchanter || (n !== 10 && n !== 11)) ? Number(x.enchant) : 0;
-      return enchant ? { id: Number(x.id), enchant } : { id: Number(x.id) };
+      const suffix = Number(x.randomSuffix) && db.suffixes.has(Number(x.randomSuffix)) ? Number(x.randomSuffix) : 0; // "of the Owl"
+      return Object.assign({ id: Number(x.id) }, suffix ? { randomSuffix: suffix } : {}, enchant ? { enchant } : {});
     });
-    const missing = [], tries = [];
+    const missing = [], tries = [], worn = [], offhand = [];
     for (const id of new Set((m.candidates || []).map(Number))) {
       const it = db.items.get(id);
-      if (!it) missing.push(id);
-      else tries.push(...placements(it, base));
+      if (!it) { missing.push(id); continue; }
+      const p = placements(it, base);
+      if (p.length) tries.push(...p);
+      else if (base.some(x => x && x.id === id)) worn.push(id); // already in your gear
+      else offhand.push(id); // a held-in-off-hand item or shield, next to a two-hander
     }
     const total = tries.length + 1;
     let done = 0;
@@ -327,7 +337,7 @@
       const o = best.get(r.id);
       if (!o || (r.delta ?? -Infinity) > (o.delta ?? -Infinity)) best.set(r.id, r);
     }
-    post({ op: 'result', job, baseline: { v: b.avg, sd: b.sd }, rows: [...best.values()], missing, unknownWorn, iterations });
+    post({ op: 'result', job, baseline: { v: b.avg, sd: b.sd }, rows: [...best.values()], missing, unknownWorn, worn, offhand, iterations });
   }
 
   post({ op: 'loaded' });
