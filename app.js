@@ -2217,7 +2217,7 @@
   }
 
   /* ================= guild ================= */
-  const G = { gid: null, guild: null, me: null, members: [], cards: [], events: [], signups: [], away: {}, comps: {}, discord: null, dlinks: [], invite: null, approved: false, officer: false, removed: false, loading: false, publishSoon: false, wait: new Set() };
+  const G = { gid: null, guild: null, me: null, members: [], cards: [], events: [], signups: [], away: {}, comps: {}, reserves: [], discord: null, dlinks: [], invite: null, approved: false, officer: false, removed: false, loading: false, publishSoon: false, wait: new Set() };
   // Still finding out who you are or what your guild has: show "Loading…" rather than a signed-out or empty screen for a moment.
   const guildPending = () => cloudReady && (cloud.loading || G.loading || (!!cloud.user && cloud.siteGid === undefined) || (!!G.gid && !G.me && !G.removed) || G.wait.size > 0);
   const LOADING_GUILD = '<section class="frame"><div class="frame-title">Guild</div><p>Loading your guild…</p></section>';
@@ -2467,6 +2467,37 @@
   // A sign-up's character as the guild sees it (its card), and how ready it is for the spec it brings: BiS %, and from
   // the player's Raid Prep tab the enchants the guide lists and the raid night checklist (null: not shared yet)
   const cardFor = x => G.cards.find(c => c.uid === x.uid && c.charId === x.charId) || null;
+  // Soft reserves, on a raid event's Loot tab: everyone in the raid or on the bench reserves up to srOf(e) of the raid's drops
+  // (loot.js) until sign-ups close. Hard reserves (e.hr) are the officers' and can't be reserved. Rolling stays in the game.
+  // An event from before soft reserves has no sr: 2 for a raid (firestore.rules counts the same).
+  const SR_IN = ['yes', 'late', 'bench'];
+  const srOf = e => (Number.isInteger(e.sr) ? e.sr : e.type === 'raid' ? 2 : 0);
+  const hrOf = e => (Array.isArray(e.hr) ? e.hr.filter(Number.isInteger) : []);
+  const lootRaidOf = e => { const r = raidOf(e); return (r && LOOT.raids.find(x => x.zone === r.zone)) || null; };
+  const lootOf = e => { const r = lootRaidOf(e); return r ? LOOT.items.filter(l => l.r === r.key) : []; };
+  const myReserveRaw = e => (G.reserves.find(r => r.eid === e.id && r.uid === uid()) || {}).items || [];
+  // the reserves that count: of the players in the raid or on the bench, with the character they bring now
+  function reservesIn(e, lu) {
+    const ins = new Map([...lu.raid, ...lu.bench.map(b => b.x)].map(x => [x.uid, x]));
+    const ok = new Set(lootOf(e).map(l => l.id));
+    return G.reserves.filter(r => r.eid === e.id && ins.has(r.uid))
+      .map(r => ({ ...r, char: ins.get(r.uid).char, cls: ins.get(r.uid).cls, items: r.items.filter(id => ok.has(id)) })).filter(r => r.items.length);
+  }
+  // a raid drop as an item to show: with the gear lists' details when they have it, else from the loot table
+  function lootIt(id) {
+    const l = LOOT_BY_ID.get(id) || {};
+    return META.item[id] ? { id, name: META.item[id].n || l.n || `Item #${id}`, src: ITEM_SRC.get(id) }
+      : { id, custom: true, name: l.n || `Item #${id}`, q: l.q, icon: l.i, wh: id };
+  }
+  // the boss a raid drop is listed under on the Loot tab: as the gear lists place it, else the loot table's boss
+  const NPC_BY_NAME = new Map();
+  function lootBoss(id, key) {
+    const s = ITEM_SRC.get(id);
+    if (s && instKeyOfSrc(s) === key) return bossKeyOf({ src: s });
+    if (!NPC_BY_NAME.size) for (const [n, v] of Object.entries(META.npc)) if (v && v.n) NPC_BY_NAME.set(v.n, n);
+    const b = (LOOT_BY_ID.get(id) || {}).b || '';
+    return NPC_BY_NAME.has(b) ? 'npc:' + NPC_BY_NAME.get(b) : b ? 'b:' + b : '';
+  }
   const pairOf = v => (Array.isArray(v) && v.length === 2 && v.every(n => Number.isInteger(n) && n >= 0 && n <= 999) && v[0] <= v[1] ? v : null);
   const ENCH_SLOTS = ['BACK', 'CHEST', 'WRIST', 'HANDS', 'FEET', 'MAIN_HAND']; // what an enchanter can enchant (shields aside)
   const fracTxt = p => (!p ? '\u2014' : p[1] ? `${p[0]}/${p[1]}` : 'none'); // none: the guide lists no enchants
@@ -2709,6 +2740,12 @@
     const key = 'z' + raidOf(e).zone, inst = instOf(key);
     const who = [...lu.raid.map(x => [x, '']), ...lu.bench.map(b => [b.x, 'bench']), ...lu.tent.map(x => [x, 'tentative'])];
     const bosses = new Map(), placed = new Map(); // boss -> item -> [who]; item -> the boss it's listed under
+    const at = (bk, id) => {
+      if (!bosses.has(bk)) bosses.set(bk, new Map());
+      const items = bosses.get(bk);
+      if (!items.has(id)) items.set(id, []);
+      return items.get(id);
+    };
     for (const [x, where] of who) {
       const card = cardFor(x);
       if (!card) continue;
@@ -2719,25 +2756,68 @@
         const src = os ? srcFor(card, id, card.spec2) : srcFor(card, id);
         if (!src || instKeyOfSrc(src) !== key) continue;
         if (!placed.has(id)) placed.set(id, bossKeyOf({ src }));
-        const bk = placed.get(id);
-        if (!bosses.has(bk)) bosses.set(bk, new Map());
-        const items = bosses.get(bk);
-        if (!items.has(id)) items.set(id, []);
-        items.get(id).push({ card, wish: wishes.has(id), os, where });
+        at(placed.get(id), id).push({ card, wish: wishes.has(id), os, where });
       }
     }
+    // reserved and hard-reserved drops show too, also when they're on nobody's list
+    const srs = reservesIn(e, lu), hard = new Set(hrOf(e)), srBy = new Map();
+    for (const r of srs) for (const id of r.items) { if (!srBy.has(id)) srBy.set(id, []); srBy.get(id).push(r); }
+    for (const id of new Set([...srBy.keys(), ...hard])) { if (!placed.has(id)) placed.set(id, lootBoss(id, key)); at(placed.get(id), id); }
     const inRaid = ws => ws.filter(w => !w.where).length;
+    const nSr = id => (srBy.get(id) || []).length;
+    const srChip = (r, id) => `<span class="who-chip sr${r.uid === uid() ? ' mine' : ''}" style="color:${classColor(r.cls)}" title="${esc(r.name)} reserved this">${esc(r.char)}${G.officer
+      ? `<button type="button" class="srx" data-act="srdrop" data-sid="${esc(r.eid)}_${esc(r.uid)}" data-id="${id}" aria-label="Take ${esc(r.char)}'s reserve off" title="Take this reserve off">\u00d7</button>` : ''}</span>`;
+    const icon = it => `<img src="${ICON(iconOf(it), 'small')}" alt="">`;
     const chip = w => whoChip(w).replace('class="who-chip ', `class="who-chip ${w.where ? 'out' : ''} `).replace('title="', `title="${w.where ? esc(upFirst(w.where)) + ' · ' : ''}`);
     const order = [...bosses.keys()].sort((a, b) => (a === '') - (b === '') || bosses.get(b).size - bosses.get(a).size);
-    return `<p class="fineprint">What the players signed up need from ${esc(inst.name)}: upgrades on their BiS list, and ★ wishlist items. <span class="os-key">OS</span> = off spec. Faded: on the bench or tentative. The number is how many in the raid want it.</p>
+    return `${renderReserves(e, lu, srs)}
+      <p class="fineprint">What the players signed up need from ${esc(inst.name)}: upgrades on their BiS list, and ★ wishlist items. <span class="os-key">OS</span> = off spec. Faded: on the bench or tentative. The number is how many in the raid want it. <span class="srlab">SR</span> who soft-reserved it.</p>
       ${order.length ? `<div class="lootlist">${order.map(bk => `<div class="lboss">${bk ? `<div class="boss">${bossHead(bk)}</div>` : ''}${[...bosses.get(bk).entries()]
-        .sort((a, b) => inRaid(b[1]) - inRaid(a[1]) || b[1].length - a[1].length)
+        .sort((a, b) => nSr(b[0]) - nSr(a[0]) || inRaid(b[1]) - inRaid(a[1]) || b[1].length - a[1].length)
         .map(([id, ws]) => {
-          const it = { id, name: (META.item[id] || {}).n || `Item #${id}`, src: ITEM_SRC.get(id) };
+          const it = lootIt(id), rs = srBy.get(id) || [];
           ws.sort((a, b) => !!a.where - !!b.where || a.os - b.os || b.wish - a.wish || a.card.name.localeCompare(b.card.name));
-          return `<div class="prow gneed">${slotIcon(it)}<div>${itemLink(it)}<div class="whos">${ws.map(chip).join(' ')}</div></div><span class="count">${inRaid(ws) || ''}</span></div>`;
+          rs.sort((a, b) => a.char.localeCompare(b.char));
+          return `<div class="prow gneed">${slotIcon(it)}<div>${itemLink(it)}${hard.has(id) ? ' <span class="chip hr">Hard reserve</span>' : ''}${ws.length ? `<div class="whos">${ws.map(chip).join(' ')}</div>` : ''}${rs.length
+            ? `<div class="whos srs"><span class="srlab">SR</span>${rs.map(r => srChip(r, id)).join(' ')}</div>` : ''}</div><span class="count">${inRaid(ws) || ''}</span></div>`;
         }).join('')}</div>`).join('')}</div>`
-      : `<p class="empty-note">Nobody signed up needs anything from ${esc(inst.name)} yet. Drops show up here once they're on someone's BiS list or wishlist.</p>`}`;
+      : `<p class="empty-note">Nobody signed up needs or reserved anything from ${esc(inst.name)} yet. Drops show up here once they're on someone's BiS list or wishlist, or reserved.</p>`}
+      ${srs.length ? `<h3 class="sub-h">Reserves by player <small>${srs.length}</small></h3><div class="srplayers">${[...srs].sort((a, b) => a.char.localeCompare(b.char))
+        .map(r => `<div class="srp${r.uid === uid() ? ' mine' : ''}"><b style="color:${classColor(r.cls)}">${esc(r.char)}</b>${r.items.map(id => { const it = lootIt(id); return `<span class="srit">${icon(it)}${itemLink(it)}</span>`; }).join('')}</div>`).join('')}</div>` : ''}`;
+  }
+
+  // The soft reserves box on the Loot tab: yours (and the picker while sign-ups are open), and the hard reserves.
+  function renderReserves(e, lu, srs) {
+    const max = srOf(e), open = suOpen(e), closes = closesAt(e);
+    if (!max) return `<div class="srbox"><p class="fineprint">Soft reserves are off for this event.${G.officer ? ' Officers turn them on with Edit.' : ''}</p></div>`;
+    const loot = lootOf(e), hard = new Set(hrOf(e));
+    const mine = (srs.find(r => r.uid === uid()) || {}).items || [];
+    const inIt = [...lu.raid, ...lu.bench.map(b => b.x)].some(x => x.uid === uid());
+    const count = new Map();
+    for (const r of srs) for (const id of r.items) count.set(id, (count.get(id) || 0) + 1);
+    const su = mySignup(e.id), card = su && cardFor(su);
+    const ups = new Set(card ? [...(card.needs || []), ...(card.wish || []), ...(card.spec2 ? card.needs2 || [] : [])].map(Number) : []);
+    const byBoss = list => { const m = new Map(); for (const l of list) { if (!m.has(l.b)) m.set(l.b, []); m.get(l.b).push(l); } return [...m]; };
+    const opt = l => `<option value="${l.id}">${esc(l.n)}${count.get(l.id) ? ` (${count.get(l.id)} SR)` : ''}</option>`;
+    const groups = list => byBoss(list).map(([b, ls]) => `<optgroup label="${esc(b)}">${ls.map(opt).join('')}</optgroup>`).join('');
+    const free = loot.filter(l => !hard.has(l.id) && !mine.includes(l.id));
+    const picker = `<select class="srpick" data-srpick="${esc(e.id)}" aria-label="Reserve an item"><option value="">Reserve an item\u2026</option>
+        ${free.some(l => ups.has(l.id)) ? `<optgroup label="Your upgrades from this raid">${free.filter(l => ups.has(l.id)).map(opt).join('')}</optgroup>` : ''}${groups(free)}</select>`;
+    const chipOf = (id, act) => {
+      const it = lootIt(id);
+      return `<span class="srit"><img src="${ICON(iconOf(it), 'small')}" alt="">${itemLink(it)}${act
+        ? `<button type="button" class="srx" data-act="${act}" data-eid="${esc(e.id)}" data-id="${id}" aria-label="${act === 'hrdel' ? 'Free' : 'Take off'} ${esc(it.name)}" title="${act === 'hrdel' ? 'Free it for soft reserves' : 'Take it off'}">\u00d7</button>` : ''}</span>`;
+    };
+    const you = inIt
+      ? `<div class="srmine"><span class="srlab">Yours ${mine.length}/${max}</span>${mine.map(id => chipOf(id, open ? 'srdel' : '')).join('')}${open && mine.length < max ? picker : ''}${!open && !mine.length ? '<span class="muted">You didn\'t reserve anything.</span>' : ''}</div>`
+      : `<p class="fineprint">${open ? 'Sign up as Coming, Late or Bench on the Sign-ups tab to reserve.' : 'Players in the raid or on the bench reserved until sign-ups closed.'}</p>`;
+    const hardRow = !hard.size && !G.officer ? '' : `<div class="srhard"><span class="srlab">Hard reserves</span>${[...hard].map(id => chipOf(id, G.officer ? 'hrdel' : '')).join('')}${!hard.size ? '<span class="muted">None</span>' : ''}${G.officer
+      ? `<select class="srpick" data-hrpick="${esc(e.id)}" aria-label="Hard-reserve an item"><option value="">Hard-reserve an item\u2026</option>${groups(loot.filter(l => !hard.has(l.id)))}</select>` : ''}</div>`;
+    return `<div class="srbox">
+      <div class="srhead"><b>Soft reserves</b><small>${max} per player · ${open ? `you can change them until ${esc(fmtDay(closes))} ${esc(fmtTime(closes))}, when sign-ups close` : `locked since ${esc(fmtDay(closes))} ${esc(fmtTime(closes))}`}</small></div>
+      ${you}${hardRow}
+      <p class="fineprint">When a reserved item drops, the players who reserved it roll for it in the game.${hard.size ? ' Hard reserves are the officers\' call: nobody can reserve them.' : ''}${G.officer ? ' Officers can take any reserve off with \u00d7.' : ''}</p>
+    </div>`;
   }
 
   // Readiness of the players signed up: BiS %, enchants and raid checklist (from their Raid Prep tab), and attendance
@@ -2861,7 +2941,7 @@
     const ed = UI.edit;
     const e = ed.id ? G.events.find(x => x.id === ed.id) : null;
     const v = e ? { ...e, date: ymd(new Date(e.start)), time: fmtTime(e.start) }
-      : { type: 'raid', title: '', date: ed.date, time: '20:00', dur: 180, notes: '', signup: true, size: 0, tanks: 0, healers: 0, close: 0 };
+      : { type: 'raid', title: '', date: ed.date, time: '20:00', dur: 180, notes: '', signup: true, size: 0, tanks: 0, healers: 0, close: 0, sr: 2 };
     const durs = [60, 90, 120, 150, 180, 210, 240, 300, 360];
     if (!durs.includes(v.dur)) durs.push(v.dur);
     const sizes = [0, 5, 10, 20, 25, 40];
@@ -2882,7 +2962,9 @@
         <label>Sign-ups close<select name="close">${CLOSE_OPTS.map(h => `<option value="${h}" ${(Number(v.close) || 0) === h ? 'selected' : ''}>${esc(upFirst(closeLabel(h)))}</option>`).join('')}</select></label>
         <label>Tank spots<input type="number" name="tanks" min="0" max="20" value="${Number(v.tanks) || 0}"></label>
         <label>Healer spots<input type="number" name="healers" min="0" max="20" value="${Number(v.healers) || 0}"></label>
-        <p class="full fineprint">0 means no limit. When the tank or healer spots or the group are full, later sign-ups wait on the bench and move up when someone drops out. Officers can still confirm anyone.</p>
+        <label>Soft reserves<select name="sr">${[0, 1, 2, 3].map(n => `<option value="${n}" ${srOf(v) === n ? 'selected' : ''}>${n ? `${n} per player` : 'Off'}</option>`).join('')}</select></label>
+        <span></span>
+        <p class="full fineprint">0 means no limit. When the tank or healer spots or the group are full, later sign-ups wait on the bench and move up when someone drops out. Officers can still confirm anyone. Soft reserves: in a raid with a loot table (${esc(LOOT.raids.map(r => r.name).join(', '))}), everyone in the raid or on the bench reserves this many drops on the Loot tab, until sign-ups close.</p>
         <div class="full"><button class="btn" type="submit">${e ? 'Save' : 'Add to calendar'}</button><button class="btn dark" type="button" data-act="evcancel">Cancel</button></div>
       </form>
     </section>`;
@@ -3456,6 +3538,12 @@
     evopen(b) { UI.ev = b.dataset.id; UI.edit = null; UI.gsel = null; history.replaceState(null, '', tabHash()); render(); showCalSide(); },
     evclose() { UI.ev = null; UI.gsel = null; history.replaceState(null, '', tabHash()); render(); },
     evview(b) { UI.evView = b.dataset.v; UI.gsel = null; render(); },
+    srdel(b) { const e = G.events.find(x => x.id === b.dataset.eid); if (e) saveReserve(e, myReserveRaw(e).filter(id => id !== Number(b.dataset.id))); },
+    srdrop(b) { dropReserve(b.dataset.sid, Number(b.dataset.id)); },
+    hrdel(b) {
+      const e = G.events.find(x => x.id === b.dataset.eid), id = Number(b.dataset.id);
+      if (e) saveHard(e, hrOf(e).filter(x => x !== id), `${esc((LOOT_BY_ID.get(id) || {}).n || 'The item')} is free for soft reserves`);
+    },
     gpick(b) {
       const e = G.events.find(x => x.id === UI.ev), u = b.dataset.uid, s = UI.gsel;
       if (!G.officer || !e) return;
@@ -3493,10 +3581,11 @@
     evcancel() { UI.edit = null; render(); },
     evdelete(b) {
       const e = G.events.find(x => x.id === b.dataset.id);
-      if (!e || !confirm(`Cancel ${e.title} on ${fmtDay(e.start)}? It's removed from the calendar, with everyone's sign-ups.`)) return;
+      if (!e || !confirm(`Cancel ${e.title} on ${fmtDay(e.start)}? It's removed from the calendar, with everyone's sign-ups and reserves.`)) return;
       guildOp(async () => {
         for (const x of G.signups.filter(y => y.eid === e.id)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'signups', `${e.id}_${x.uid}`)).catch(() => {});
         await fb.fsM.deleteDoc(ref('guilds', G.gid, 'comps', e.id)).catch(() => {});
+        for (const r of G.reserves.filter(y => y.eid === e.id)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'reserves', `${e.id}_${r.uid}`)).catch(() => {});
         await fb.fsM.deleteDoc(ref('guilds', G.gid, 'events', e.id));
         discordSync([e.id]);
         UI.ev = null;
@@ -3617,6 +3706,14 @@
       if (t.name === 'size') delete t.dataset.auto; // your own pick stays
       return;
     }
+    if (t.dataset.srpick || t.dataset.hrpick) {
+      const e = G.events.find(x => x.id === (t.dataset.srpick || t.dataset.hrpick)), id = Number(t.value);
+      if (!e || !id) return;
+      const name = (LOOT_BY_ID.get(id) || {}).n || 'The item';
+      if (t.dataset.srpick) saveReserve(e, [...myReserveRaw(e), id]);
+      else saveHard(e, [...hrOf(e), id], `${esc(name)} is hard-reserved`);
+      return;
+    }
     if (t.dataset.supick) {
       const sid = t.dataset.supick;
       if (G.officer) guildOp(async () => { await fb.fsM.setDoc(ref('guilds', G.gid, 'signups', sid), { pick: ['confirmed', 'bench', 'noshow'].includes(t.value) ? t.value : '' }, { merge: true }); discordSync([sid.split('_')[0]]); });
@@ -3713,6 +3810,8 @@
         notes: String(data.notes || '').trim().slice(0, 1000), signup: !!data.signup,
         size: clampInt(data.size, 0, 100), tanks: clampInt(data.tanks, 0, 20), healers: clampInt(data.healers, 0, 20),
         close: CLOSE_OPTS.includes(Number(data.close)) ? Number(data.close) : 0,
+        sr: [0, 1, 2, 3].includes(Number(data.sr)) ? Number(data.sr) : 0,
+        ...(old && hrOf(old).length ? { hr: hrOf(old) } : {}), // the hard reserves stay
         by: (old && old.by) || uid(), at: Date.now(),
       };
       const times = id ? 1 : clampInt(data.repeat, 1, 12) || 1;
@@ -4332,7 +4431,7 @@
   function setGuild(gid) {
     if (gid === G.gid && (gid || !G.removed)) return;
     stopAll(gsubs); stopAll(gApprovedSubs);
-    Object.assign(G, { gid, guild: null, me: null, meKnown: false, members: [], cards: [], events: [], signups: [], away: {}, comps: {}, invite: null, approved: false, officer: false, removed: false, publishSoon: false, wait: new Set() });
+    Object.assign(G, { gid, guild: null, me: null, meKnown: false, members: [], cards: [], events: [], signups: [], away: {}, comps: {}, reserves: [], invite: null, approved: false, officer: false, removed: false, publishSoon: false, wait: new Set() });
     if (!gid || !fb || !cloud.user) return;
     G.wait.add('guild');
     gsubs.push(fb.fsM.onSnapshot(ref('guilds', gid), s => { G.wait.delete('guild'); G.guild = s.exists() ? s.data() : null; render(); }, () => { G.wait.delete('guild'); render(); }));
@@ -4347,7 +4446,7 @@
       stopAll(gApprovedSubs);
       // in the guild in the game: about to join by yourself, so not "removed"
       const joining = !!rankStatus() && G.gid === cloud.siteGid;
-      Object.assign(G, { me: null, members: [], cards: [], events: [], signups: [], away: {}, comps: {}, invite: null, approved: false, officer: false, removed: !joining, publishSoon: false, wait: new Set() });
+      Object.assign(G, { me: null, members: [], cards: [], events: [], signups: [], away: {}, comps: {}, reserves: [], invite: null, approved: false, officer: false, removed: !joining, publishSoon: false, wait: new Set() });
       autoJoin();
       render();
       return;
@@ -4361,7 +4460,7 @@
     // was refused while the old status no longer matched the sign-in's rank
     if (G.approved !== wasApproved || G.officer !== wasOfficer || (G.officer && G.me.status !== wasStatus)) {
       stopAll(gApprovedSubs);
-      G.members = []; G.cards = []; G.events = []; G.signups = []; G.away = {}; G.comps = {}; G.discord = null; G.dlinks = []; G.invite = null;
+      G.members = []; G.cards = []; G.events = []; G.signups = []; G.away = {}; G.comps = {}; G.reserves = []; G.discord = null; G.dlinks = []; G.invite = null;
       const LISTS = ['members', 'chars', 'events', 'signups'];
       LISTS.forEach(k => G.wait.delete(k));
       if (G.approved) {
@@ -4378,6 +4477,10 @@
         gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'events'), s => { G.wait.delete('events'); G.events = s.docs.map(d => ({ ...d.data(), id: d.id })).filter(e => typeof e.start === 'number' && typeof e.dur === 'number'); render(); }, failed('events')));
         gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'signups'), s => { G.wait.delete('signups'); G.signups = s.docs.map(d => d.data()).filter(x => x && x.eid && x.uid); render(); }, failed('signups')));
         gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'comps'), s => { G.comps = Object.fromEntries(s.docs.map(d => [d.id, d.data()])); render(); }, () => {}));
+        gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'reserves'), s => {
+          G.reserves = s.docs.map(d => d.data()).filter(x => x && x.eid && x.uid && Array.isArray(x.items)).map(x => ({ ...x, items: x.items.map(Number).filter(Number.isInteger) }));
+          render();
+        }, () => {}));
         gApprovedSubs.push(fb.fsM.onSnapshot(col('guilds', gid, 'away'), s => { G.away = Object.fromEntries(s.docs.map(d => [d.id, cleanAway(d.data())])); render(); }, () => {}));
         // the Discord bot: its settings, and the linked Discord accounts (yours; officers see everyone's)
         gApprovedSubs.push(fb.fsM.onSnapshot(ref('guilds', gid, 'bot', 'config'), s => { G.discord = s.exists() ? s.data() : null; render(); }, () => {}));
@@ -4514,6 +4617,53 @@
       if (msg) toast(msg);
     });
   }
+  // Your soft reserves for an event: the items, or none (the document goes).
+  function saveReserve(e, items) {
+    if (!G.approved || !G.me || !e) return;
+    if (!suOpen(e)) { toast('Reserves for this event are locked: sign-ups are closed.'); render(); return; }
+    const su = mySignup(e.id);
+    if (!su || !SR_IN.includes(su.status)) { toast('Sign up as Coming, Late or Bench first.'); render(); return; }
+    const ok = new Set(lootOf(e).map(l => l.id)), hard = new Set(hrOf(e)), max = srOf(e);
+    const list = [...new Set(items.map(Number))].filter(id => ok.has(id) && !hard.has(id));
+    if (list.length > max) { toast(`You have ${max} reserves already: take one off first.`); render(); return; }
+    const r = ref('guilds', G.gid, 'reserves', `${e.id}_${uid()}`);
+    guildOp(async () => {
+      if (list.length) await fb.fsM.setDoc(r, { eid: e.id, uid: uid(), name: G.me.name, char: su.char, cls: su.cls, items: list, at: Date.now() });
+      else await fb.fsM.deleteDoc(r);
+    });
+  }
+  // Officers: take one item off someone's reserves (a mistake, say).
+  function dropReserve(sid, id) {
+    const r = G.reserves.find(x => `${x.eid}_${x.uid}` === sid);
+    if (!G.officer || !r || !r.items.includes(id)) return;
+    const name = (LOOT_BY_ID.get(id) || {}).n || (META.item[id] || {}).n || 'this item';
+    if (!confirm(`Take ${r.char}'s reserve on ${name} off?`)) return;
+    const items = r.items.filter(x => x !== id), dref = ref('guilds', G.gid, 'reserves', sid);
+    guildOp(async () => {
+      if (items.length) await fb.fsM.setDoc(dref, { ...r, items, at: Date.now() });
+      else await fb.fsM.deleteDoc(dref);
+      toast(`${esc(r.char)}'s reserve on ${esc(name)} is off`);
+    });
+  }
+  // Officers: the hard reserves of an event. An item that becomes one comes off everyone's soft reserves.
+  function saveHard(e, list, msg) {
+    if (!G.officer || !e) return;
+    const ok = new Set(lootOf(e).map(l => l.id));
+    const hr = [...new Set(list.map(Number))].filter(id => ok.has(id)).slice(0, 50);
+    const { id: eid, ...data } = e;
+    guildOp(async () => {
+      await fb.fsM.setDoc(ref('guilds', G.gid, 'events', eid), { ...data, hr });
+      const set = new Set(hr);
+      let off = 0;
+      for (const r of G.reserves.filter(x => x.eid === eid && x.items.some(i => set.has(i)))) {
+        const items = r.items.filter(i => !set.has(i)), dref = ref('guilds', G.gid, 'reserves', `${r.eid}_${r.uid}`);
+        off += r.items.length - items.length;
+        if (items.length) await fb.fsM.setDoc(dref, { ...r, items, at: Date.now() });
+        else await fb.fsM.deleteDoc(dref);
+      }
+      if (msg) toast(msg + (off ? ` (${off === 1 ? 'one soft reserve' : `${off} soft reserves`} came off)` : ''));
+    });
+  }
   // Your sign-up. who: "charId|1" for the off spec. status null: coming (or still late); 'keep': only the note changes.
   function saveSignup(f, who, status) {
     const ev = f && G.events.find(x => x.id === f.dataset.eid);
@@ -4577,6 +4727,7 @@
     const evs = upcomingOf(m);
     await fb.fsM.deleteDoc(ref('guilds', G.gid, 'away', m)).catch(() => {});
     for (const su of G.signups.filter(x => x.uid === m)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'signups', `${su.eid}_${m}`)).catch(() => {});
+    for (const r of G.reserves.filter(x => x.uid === m)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'reserves', `${r.eid}_${m}`)).catch(() => {});
     await dropDlinks(m);
     discordSync(evs);
     for (const card of G.cards.filter(x => x.uid === m)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'chars', `${m}_${card.charId}`));
@@ -4587,6 +4738,7 @@
     const evs = upcomingOf(m);
     await fb.fsM.deleteDoc(ref('guilds', G.gid, 'away', m)).catch(() => {});
     for (const su of G.signups.filter(x => x.uid === m)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'signups', `${su.eid}_${m}`)).catch(() => {});
+    for (const r of G.reserves.filter(x => x.uid === m)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'reserves', `${r.eid}_${m}`)).catch(() => {});
     await dropDlinks(m);
     discordSync(evs);
     for (const card of G.cards.filter(x => x.uid === m)) await fb.fsM.deleteDoc(ref('guilds', G.gid, 'chars', `${m}_${card.charId}`));
@@ -4599,6 +4751,7 @@
     }
     const evs = upcomingOf(uid());
     for (const su of G.signups.filter(x => x.uid === uid())) await fb.fsM.deleteDoc(ref('guilds', gid, 'signups', `${su.eid}_${su.uid}`)).catch(() => {});
+    for (const r of G.reserves.filter(x => x.uid === uid())) await fb.fsM.deleteDoc(ref('guilds', gid, 'reserves', `${r.eid}_${r.uid}`)).catch(() => {});
     if (G.away[uid()]) await fb.fsM.deleteDoc(ref('guilds', gid, 'away', uid())).catch(() => {});
     await dropDlinks(uid(), gid);
     discordSync(evs);

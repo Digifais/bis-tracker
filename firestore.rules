@@ -152,13 +152,16 @@ service cloud.firestore {
       // Guild calendar: the leader and officers plan events, everyone in the guild sees them.
       match /events/{eid} {
         function eventFields(d) {
-          return d.keys().hasOnly(['title', 'type', 'start', 'dur', 'notes', 'signup', 'size', 'tanks', 'healers', 'close', 'by', 'at'])
+          return d.keys().hasOnly(['title', 'type', 'start', 'dur', 'notes', 'signup', 'size', 'tanks', 'healers', 'close', 'sr', 'hr', 'by', 'at'])
             && validName(d.title, 60) && d.type in ['raid', 'dungeon', 'pvp', 'boss', 'meeting', 'other']
             && d.start is number && d.dur is number && d.dur > 0 && d.dur <= 1440
             && d.notes is string && d.notes.size() <= 1000 && d.signup is bool
             && d.size is number && d.tanks is number && d.healers is number
             // sign-ups close this many hours before the start
-            && (!('close' in d) || (d.close is number && d.close >= 0 && d.close <= 168));
+            && (!('close' in d) || (d.close is number && d.close >= 0 && d.close <= 168))
+            // soft reserves per player (0: off), and the items the officers hard-reserve
+            && (!('sr' in d) || (d.sr is int && d.sr >= 0 && d.sr <= 3))
+            && (!('hr' in d) || (d.hr is list && d.hr.size() <= 50));
         }
         allow read: if isMember() || isBot();
         allow create, update: if isOfficer() && eventFields(request.resource.data);
@@ -196,6 +199,34 @@ service cloud.firestore {
             && stillOpen(request.resource.data) && fairAt(request.resource.data))
           // officers only change the pick
           || (isOfficer() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pick'])));
+        allow delete: if (signedIn() && resource.data.uid == request.auth.uid) || isOfficer();
+      }
+
+      // Soft reserves for an event. Document id: {eventId}_{uid}. Your own, while sign-ups are open and you're signed up as
+      // coming, late or bench: at most the event's sr items (an event from before soft reserves: 2 for a raid), none of its
+      // hard reserves. Officers only take items off. You can always delete yours (leaving the guild deletes it).
+      match /reserves/{sid} {
+        function reserveFields(d) {
+          return d.keys().hasOnly(['eid', 'uid', 'name', 'char', 'cls', 'items', 'at'])
+            && d.eid is string && sid == d.eid + '_' + d.uid
+            && validName(d.name, 40) && validName(d.char, 40) && d.cls is string && d.cls.size() <= 20
+            && d.items is list && d.items.size() >= 1 && d.items.size() <= 3 && d.at is number;
+        }
+        function ownReserve(d) {
+          let ev = get(/databases/$(database)/documents/guilds/$(gid)/events/$(d.eid)).data;
+          let su = /databases/$(database)/documents/guilds/$(gid)/signups/$(sid);
+          return isMember() && d.uid == request.auth.uid
+            && request.time.toMillis() < ev.start - ev.get('close', 0) * 3600000
+            && (d.items.size() <= ev.get('sr', 0) || (!('sr' in ev) && ev.type == 'raid' && d.items.size() <= 2))
+            && !d.items.hasAny(ev.get('hr', []))
+            && exists(su) && get(su).data.status in ['yes', 'late', 'bench'];
+        }
+        allow read: if isMember();
+        allow create: if reserveFields(request.resource.data) && ownReserve(request.resource.data);
+        allow update: if reserveFields(request.resource.data) && (
+          (resource.data.uid == request.auth.uid && ownReserve(request.resource.data))
+          || (isOfficer() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['items', 'at'])
+            && resource.data.items.hasAll(request.resource.data.items)));
         allow delete: if (signedIn() && resource.data.uid == request.auth.uid) || isOfficer();
       }
 
