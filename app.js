@@ -1043,7 +1043,8 @@
   /* ================= sim (WoWSims Forever, embedded) ================= */
   // WoWSims reads its settings from a link: the hash is IndividualSimSettings (proto/ui.proto) in protobuf binary,
   // zlib-deflated, then base64; "?i=g" applies only the gear (with enchants), so talents, race, buffs and everything
-  // else stay as you set them in WoWSims. The frame lives outside #app, so re-renders don't reload it.
+  // else stay as you set them in WoWSims. The best raid gear's link is the engine's, without "?i=": it carries the
+  // settings that gear was simmed with too. The frame lives outside #app, so re-renders don't reload it.
   const SIM_URL = 'https://www.wowsims.com/forever/';
   const simPage = c => SIM_PAGE[specKey(c)] || SIM_PAGE[c.cls] || null;
   const simKey = c => `${c.id}:${specKey(c)}`;
@@ -1114,7 +1115,8 @@
     const slots = kind === 'bis' ? best.set.map(x => (x ? Object.assign({}, x) : null)) : kind === 'worn' ? wornSlots(c) : simSlots(c, kind === 'goal');
     simLoading = key;
     let url;
-    try { url = await simLink(c, slots); } catch (e) { simLoading = null; toast(`Couldn't build the sim link: ${esc(e.message)}`); return; }
+    // the best gear comes with the settings it was simmed with, so WoWSims shows the same stats and numbers
+    try { url = best && best.link ? `${SIM_URL}${simPage(c)}/#${best.link}` : await simLink(c, slots); } catch (e) { simLoading = null; toast(`Couldn't build the sim link: ${esc(e.message)}`); return; }
     simLoading = null;
     if (!C || simKey(C) !== key) return; // switched character meanwhile; syncSim loads the new one
     const frame = document.createElement('iframe');
@@ -1124,7 +1126,7 @@
     frame.src = url;
     if (SIM && SIM.frame) SIM.frame.remove(); // a new frame, so WoWSims reads the link again
     simHostEl().appendChild(frame);
-    SIM = { key, kind, sig: JSON.stringify(slots), url, frame, filled: slots.filter(Boolean).length, at: best ? best.at : 0 };
+    SIM = { key, kind, sig: JSON.stringify(slots), url, frame, filled: slots.filter(Boolean).length, at: best ? best.at : 0, full: !!(best && best.link) };
     render();
     if (kind === 'bis') frame.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
   }
@@ -1141,7 +1143,7 @@
     return `<div class="simbar">
       <div class="simbar-text">
         <p>${what}${changed ? ' <b class="warn">Your gear changed since. Load it again to update the sim.</b>' : ''}</p>
-        <p class="hint">Loading only replaces the gear and enchants. Set your race (${esc((RACES[C.race] || {}).name || C.race)}), talents, buffs and consumables in WoWSims once: it remembers them. Hit <b>Simulate</b> there for your DPS. Simulations by <a href="${SIM_URL}" target="_blank" rel="noopener">WoWSims</a>, open source.</p>
+        <p class="hint">${mine && mine.full ? `This gear came with the settings it was simmed with: the ones you exported to BiSbound, with ${esc((RACES[C.race] || {}).name || C.race)} as the race. WoWSims keeps them for the gear you load next.` : `Loading only replaces the gear and enchants. Set your race (${esc((RACES[C.race] || {}).name || C.race)}), talents, buffs and consumables in WoWSims once: it remembers them.`} Hit <b>Simulate</b> there for your DPS. Simulations by <a href="${SIM_URL}" target="_blank" rel="noopener">WoWSims</a>, open source.</p>
       </div>
       <div class="simbar-btns">
         ${C.worn ? `<button class="btn ${changed && mine.kind === 'worn' ? 'glow' : ''}" data-act="simload" data-kind="worn">Load what I wear</button>` : ''}
@@ -1382,6 +1384,7 @@
       // how WoWSims found it: its Batches, and its Simulate's seed and precision for the two numbers
       rounds: num(m.rounds), batches: num(m.batches), runs: num(m.iterations), seed: num(m.seed), target: num(m.target),
       stats: { base: st(m.stats && m.stats.base), set: st(m.stats && m.stats.set) },
+      link: typeof m.link === 'string' && m.link.length <= 60000 && /^[A-Za-z0-9+/]+=*$/.test(m.link) ? m.link : '', // WoWSims' link to the set, with the settings it was simmed with
       missing: ids(m.missing), random: ids(m.random), unknown: ids(m.unknownWorn), failed: ids(m.failed),
     };
     if (simStore.set(r.store, res)) bisMem.delete(r.key); else bisMem.set(r.key, res);
@@ -1586,11 +1589,14 @@
     const has = (t, i) => (t === 's' ? ss : ps).includes(i);
     const b = res.stats.base, s = res.stats.set;
     if (!s.s.length) return '';
-    const dualOH = has('p', 28) && (Number(s.p[28]) || 0) > 0; // dual wielding: the off hand's hit and crit beside the main hand's
+    const dualOH = has('p', 28) && ((Number(s.p[28]) || 0) > 0 || (Number(s.p[29]) || 0) > 0); // dual wielding: the off hand's hit and crit are 0 without a weapon there
     const row = ([t, i, name]) => {
       const a = statValue(t, i, s), o = statValue(t, i, b);
       let text = a.text;
-      if (dualOH && t === 'p' && (i === 12 || i === 14)) text += ` / ${statValue('p', i === 12 ? 28 : 29, s).text}`;
+      if (dualOH && t === 'p' && (i === 12 || i === 14)) { // each hand's, where they differ, as WoWSims' StatRow writes them
+        const oh = statValue('p', i === 12 ? 28 : 29, s).text;
+        if (oh !== text) text = `MH ${text} OH ${oh}`;
+      }
       const d = a.v - o.v, shown = a.pct ? Math.abs(d) >= 0.005 : Math.round(Math.abs(d)) >= 1;
       const ch = shown ? `<span class="${d > 0 ? 'up' : 'down'}">${d > 0 ? '+' : '−'}${a.pct ? Math.abs(d).toFixed(2) + '%' : Math.round(Math.abs(d)).toLocaleString('en')}</span>` : '';
       return `<tr><th scope="row">${esc(name)}</th><td>${esc(text)}</td><td>${ch}</td></tr>`;
@@ -1599,7 +1605,7 @@
     return `<section class="bisstats" aria-label="Stats of this gear">
       <h3>Stats <small>with this gear, and the change from ${esc(BIS_BASES[res.base] ? BIS_BASES[res.base][1] : 'your gear')}</small></h3>
       <table>${groups.map(([g, rows]) => `${g ? `<tbody><tr class="sgroup"><th colspan="3" scope="rowgroup">${esc(g)}</th></tr>` : '<tbody>'}${rows.map(row).join('')}</tbody>`).join('')}</table>
-      <p class="hint">Your buffs, consumables and talents count, as in WoWSims.</p>
+      <p class="hint">Your buffs, consumables and talents count, as in WoWSims.${res.link ? ' Load this gear in the sim below and WoWSims\' Stats panel shows the same.' : ''}</p>
     </section>`;
   }
   function bisResults(c, rec) {
@@ -1618,7 +1624,7 @@
     return `<div class="rankres">
       <p class="rank-sum"><b class="bis-v">${res.v != null ? fmtN(res.v) : '?'} ${M}</b>${d != null ? ` <span class="${d > 0 ? 'up' : 'same'}">${signed(d)}${res.v0 ? ` (${d >= 0 ? '+' : '−'}${Math.abs((100 * d) / res.v0).toFixed(1)}%)` : ''}</span> over ${esc(from)} (${fmtN(res.v0)} ${M}${res.e != null ? `, ±${fmtN(Z95 * res.e)}` : ''})` : ''}.
         Found ${ago(res.at)}${res.batches ? ` with ${res.batches} WoWSims ${res.batches === 1 ? 'Batch' : 'Batches'} in ${plural(res.rounds || 1, 'round')} (${Number(res.runs || 0).toLocaleString('en')} runs)` : ''}.${changed ? ` <b class="warn">${esc(from[0].toUpperCase() + from.slice(1))} changed since: find it again.</b>` : ''}${stale ? ' <b class="warn">Your WoWSims settings changed since: find it again.</b>' : ''}${res.seed ? '' : ' <b class="warn">Found by an older BiSbound: find it again for WoWSims\' own Batch.</b>'}</p>
-      ${res.seed ? `<p class="hint">Both ${M} numbers are WoWSims' Simulate, at its standard precision (±${res.target || 0.1}%) with RNG seed <b>${res.seed}</b>. To see them in WoWSims: load this gear in the sim below, enter ${res.seed} under ⚙ → Fixed RNG seed, and click Simulate. With the settings you exported to BiSbound, and ${esc((RACES[c.race] || {}).name || 'your race')} as the race, it shows the same ${res.v != null ? res.v.toFixed(2) : '?'} ${M}${res.v0 != null ? ` (and ${res.v0.toFixed(2)} for ${esc(from)})` : ''}. Set the seed back to 0 afterwards, WoWSims' usual new seed per click.</p>` : ''}
+      ${res.seed ? `<p class="hint">Both ${M} numbers are WoWSims' Simulate, at its standard precision (±${res.target || 0.1}%) with RNG seed <b>${res.seed}</b>. To see them in WoWSims: load this gear in the sim below${res.link ? `, which brings the settings it was simmed with (the ones you exported to BiSbound, with ${esc((RACES[c.race] || {}).name || 'your race')} as the race)` : ''}, enter ${res.seed} under ⚙ → Fixed RNG seed, and click Simulate. ${res.link ? 'It' : `With the settings you exported to BiSbound, and ${esc((RACES[c.race] || {}).name || 'your race')} as the race, it`} shows the same ${res.v != null ? res.v.toFixed(2) : '?'} ${M}${res.v0 != null ? ` (and ${res.v0.toFixed(2)} for ${esc(from)})` : ''}. Set the seed back to 0 afterwards, WoWSims' usual new seed per click.</p>` : ''}
       ${same ? `<p class="hint">Nothing from the raids or the pre-raid list beats ${esc(from)}.</p>` : ''}
       ${bare >= 3 ? `<p class="warn">${plural(bare, 'slot')} of ${esc(from)} ${bare === 1 ? 'is' : 'are'} empty, so anything for ${bare === 1 ? 'it' : 'them'} looks like a big gain. Tick your gear on the Character tab, or start from the gear in your WoWSims settings.</p>` : ''}
       <div class="row"><button class="btn" data-act="bisload">Load this gear in the sim below</button></div>

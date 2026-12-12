@@ -5,7 +5,7 @@
  * the way wowsims.com loads them itself. The Sim tab puts this script in a frame of its own (srcdoc) with
  * sandbox="allow-scripts" and without allow-same-origin, so all of that runs in an opaque origin: it can't read
  * BiSbound's storage, cookies or guild login. It talks to BiSbound through postMessage only: WoWSims settings, gear and
- * the items to choose from in; progress, the gear set and its stats out.
+ * the items to choose from in; progress, the gear set, its stats and WoWSims' link to it out.
  *
  * It builds the gear set that sims best from your gear, the raids' drops and the guide's pre-raid list, and every choice
  * in it is made by WoWSims' Batch: the ranking wowsims.com's Batch tab runs, in WoWSims' own engine (bulkRankingOpen,
@@ -635,6 +635,21 @@
     if (!c || ![c.mhImbueId, c.ohImbueId].some(i => i === STONE || i === WEIGHTSTONE)) return player;
     return Object.assign({}, player, { consumables: Object.assign({}, c, { mhImbueId: stoneFor(c.mhImbueId, gear[14]), ohImbueId: stoneFor(c.ohImbueId, gear[15]) }) });
   }
+  // WoWSims' link to a gear set (createLink in ui/features/import-export/exporters/link.ts, encodeLinkHash in
+  // ui/sim/state/sim_links.ts): IndividualSimSettings in protobuf binary, zlib-deflated, in base64. It carries what a
+  // link's usual categories load (all but the page's own UI settings: applyIndividualSimSettings in
+  // ui/sim/state/serialization.ts), from the settings the sims ran: talents, rotation, consumables, race, buffs, debuffs
+  // and fight, with this gear.
+  async function linkTo(s, player, gear) {
+    const p = Object.assign({}, player, { equipment: equipment(gear) });
+    delete p.database;
+    const settings = pick(s, ['apiVersion', 'raidBuffs', 'partyBuffs', 'debuffs', 'tanks', 'targetDummies', 'encounter', 'healingSettings']);
+    const bytes = enc('.proto.IndividualSimSettings', Object.assign(settings, { player: p }));
+    const z = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < z.length; i += 0x8000) bin += String.fromCharCode(...z.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
 
   /* ---------- WoWSims' rounds ---------- */
   // A run of lanes in rounds, as runLanes in ui/sim/wasm/round_runner.ts (rounds.Run in sim/core/rounds/run.go) runs
@@ -1118,16 +1133,25 @@
       }
     }
 
-    // the set as Simulate sims it, at your gear's seed, and both sets' stats
+    // the set as Simulate sims it, at your gear's seed, and both sets' stats as WoWSims' character sheet shows them
+    // (CharacterStats in ui/features/character-stats): computeStats on the raid the sims ran, asked as updateCharacterStats
+    // in ui/sim/sim.ts asks it, and what the sheet adds on top, Hunter's Mark's ranged attack power (getDebuffStats in
+    // ui/sim/player/player.ts, spell 14325's 90). The healing priest's sheet adds crit too, but healers' gear isn't searched.
     post({ op: 'progress', job, stage: 'final' });
-    const stats = keys => call('computeStatsJson', JSON.stringify({ raid: raidOf(s, player, gearOf(keys)), encounter: s.encounter || {}, skipRotation: true }), job).then(out => {
-      const r = parse(out);
-      if (r.errorResult) throw new Error('WoWSims: ' + r.errorResult);
-      const f = ((((((r.raidStats || {}).parties || [])[0] || {}).players || [])[0]) || {}).finalStats || {};
-      return { s: f.stats || [], p: f.pseudoStats || [] };
-    });
+    const stats = keys => {
+      const g = gearOf(keys);
+      return call('computeStatsJson', JSON.stringify({ raid: raidOf(s, fitImbues(player, g), g), encounter: s.encounter || {} }), job).then(out => {
+        const r = parse(out);
+        if (r.errorResult) throw new Error('WoWSims: ' + r.errorResult);
+        const f = ((((((r.raidStats || {}).parties || [])[0] || {}).players || [])[0]) || {}).finalStats || {};
+        const st = (f.stats || []).slice();
+        if ((s.debuffs || {}).huntersMark && st.length > 15) st[15] += 90;
+        return { s: st, p: f.pseudoStats || [] };
+      });
+    };
     const [fS, sB, sS] = await Promise.all([same(S, B) ? fB : simulate(S), stats(B), stats(S)]);
     check();
+    const link = await linkTo(s, fitImbues(player, gearOf(S)), gearOf(S)).catch(() => '');
 
     // names and icons by item ID, and the suffixes' names ("of the Owl")
     const meta = {}, suffixes = {};
@@ -1144,7 +1168,7 @@
     post({
       op: 'result', job, set, twoHand: twoHand(S[14]), runners, meta, suffixes, v0: fB.avg, v: fS.avg, err: paired(fB.all, fS.all),
       stats: { base: sB, set: sS }, rounds: round, batches, iterations, seed: simSeed, target: TARGET_PCT, n0: fB.n, n: fS.n,
-      race: player.race || '', missing, random, unknownWorn, failed: [...failed],
+      race: player.race || '', missing, random, unknownWorn, failed: [...failed], link,
     });
   }
 
