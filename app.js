@@ -1201,7 +1201,7 @@
     if (other) return { error: `These settings come from WoWSims' ${other[1]} sim, and ${specLabel(c.cls, c.spec)} uses its ${sim} sim. Export them from the sim below.` };
     const rot = p.rotation || {};
     if (rot.type !== 'TypeAPL' || !Array.isArray(rot.priorityList) || !rot.priorityList.length) {
-      return { error: "The rotation in these settings is WoWSims' Auto or Simple one, which only wowsims.com itself can run. In the sim's Rotation tab, click a rotation under Saved Rotations (the type then shows APL), and export again." };
+      return { error: "The rotation in these settings is WoWSims' Auto, Simple or Configurable one, which only wowsims.com itself can run. In the sim's Rotation tab, click another rotation under Saved Rotations, one for your spec, until the type at the top shows APL, and export again." };
     }
     const enc = s.encounter;
     if (!enc || !Array.isArray(enc.targets) || !enc.targets.length) return { error: `These settings have no fight in them. ${how}` };
@@ -1444,7 +1444,7 @@
     return `<form class="simset" data-form="simset" data-keep="simset">
       <p><b>${rec ? 'New settings' : 'Once per character'}:</b> the sim needs ${esc(c.name)}'s WoWSims settings.</p>
       <ol class="simsteps">
-        <li>In the ${esc(sim)} sim below, set your talents, buffs, consumables and fight. In its <b>Rotation</b> tab, click a rotation under <b>Saved Rotations</b>: the type at the top then shows <b>APL</b>.</li>
+        <li>In the ${esc(sim)} sim below, set your talents, buffs, consumables and fight. In its <b>Rotation</b> tab, if the type at the top shows <b>Auto</b>, click the rotation for your spec under <b>Saved Rotations</b> (not <b>Simple</b> or <b>Configurable</b>), so the type shows <b>APL</b>.</li>
         <li>Click <b>Export</b> (top right in WoWSims), then <b>JSON</b>, then <b>Copy</b>.</li>
         <li>Paste it here and save. It stays in this browser, for ${esc(c.name)}'s ${esc(specLabel(c.cls, c.spec))} spec only.</li>
       </ol>
