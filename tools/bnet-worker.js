@@ -2,8 +2,9 @@
  *
  * BiSbound is a static site, so it can't keep a secret. This worker holds the keys and does three things: sign players
  * in with Battle.net, read the gear a WoW: Forever character is wearing, and run the BiSbound bot on Discord (see
- * Discord below). Once a day it also deletes Battle.net data that is past its expiry (see Clean-up below). Paste it into
- * a Worker in the Cloudflare dashboard and set:
+ * Discord below). Once a day it also deletes Battle.net data that is past its expiry (see Clean-up below), and twice a
+ * day it starts the Wowhead guide check on GitHub (see Guide check below). Paste it into a Worker in the Cloudflare
+ * dashboard and set:
  *   BLIZZARD_CLIENT_ID        your client's ID from https://develop.battle.net/access/clients
  *   BLIZZARD_CLIENT_SECRET    that client's secret (add it as a Secret, not as plain text)
  *   FIREBASE_SERVICE_ACCOUNT  the JSON key file of a Google service account in the Firebase project, pasted whole
@@ -17,6 +18,8 @@
  *                             the guild master, rank 1 the officers). Higher ranks are members.
  *   DISCORD_APP_ID, DISCORD_PUBLIC_KEY   optional, for the Discord bot: the application's ID and public key (plain text)
  *   DISCORD_BOT_TOKEN         its bot's token (add it as a Secret)
+ *   GITHUB_TOKEN              optional, for the guide check: a GitHub fine-grained token for the bisbound repository
+ *                             only, with one permission, Actions: Read and write (add it as a Secret)
  * The Blizzard client needs this worker's /callback address as a redirect URL, e.g.
  * https://bis-tracker-bnet.digifais.workers.dev/callback
  *
@@ -57,6 +60,11 @@
  * events. It stays within the free plan's 50 requests a run: 6000 documents a day at most, the rest the next day.
  * With the Discord bot the Cron Trigger runs every 15 minutes instead ("0,15,30,45 * * * *"): the clean-up then runs on
  * the one at 04:00 UTC (a trigger once a day, at a set hour, still runs it each time).
+ *
+ * Guide check: GitHub's own schedule didn't start .github/workflows/guide-check.yml (it skipped every run on this new
+ * repository), so the Cron Trigger asks GitHub to run it, once GITHUB_TOKEN is set: on the rounds at 04:15 and 16:15 UTC
+ * of the one every 15 minutes (a trigger once a day starts it each time). A refused request (an expired token, say)
+ * shows as an error under the worker's past cron events, and so does a token that expires within 14 days.
  *
  * Discord: the BiSbound bot posts the guild's events in a channel, with buttons to sign up (Coming, Late, Tentative,
  * Bench, Absent), and keeps each post up to date: the line-up by role, bench, tentative and absent, as on the site.
@@ -207,12 +215,21 @@ export default {
   },
 
   // The Cron Trigger: once a day (a trigger at a set hour, or the 04:00 UTC run of one every 15 minutes) delete
-  // Battle.net data past its expiry; every 15 minutes the Discord bot's round. A failed run throws, so it shows as an
-  // error under the worker's past cron events (and in its logs).
+  // Battle.net data past its expiry; at 04:15 and 16:15 UTC start the guide check on GitHub; every 15 minutes the
+  // Discord bot's round. A failed run throws, so it shows as an error under the worker's past cron events (and in its logs).
   async scheduled(event, env) {
     const at = new Date(event.scheduledTime || Date.now());
     const daily = /^\d+$/.test(String(event.cron || '').trim().split(/\s+/)[1] || '');
     const errors = [];
+    let github = 0; // requests used here, which the Discord round can't use
+    if (env.GITHUB_TOKEN && (daily || ([4, 16].includes(at.getUTCHours()) && at.getUTCMinutes() >= 15 && at.getUTCMinutes() < 30))) {
+      github = 1;
+      try {
+        const r = await startGuideCheck(env);
+        console.log('guide check', JSON.stringify(r));
+        if (r.expires && r.expires - Date.now() < 14 * 864e5) errors.push(`guide check: the GitHub token expires ${new Date(r.expires).toISOString().slice(0, 10)}: make a new one`);
+      } catch (e) { errors.push(`guide check: ${String((e && e.message) || e)}`); }
+    }
     if (daily || (at.getUTCHours() === 4 && at.getUTCMinutes() < 15)) {
       try {
         const r = await cleanup(env);
@@ -223,13 +240,32 @@ export default {
     if (!daily && discordReady(env)) {
       try {
         const c = await botCtx(env);
-        const r = await syncAll(env, { ...c, left: 42 });
+        const r = await syncAll(env, { ...c, left: 42 - github });
         if (r.posted || r.synced || r.reminded || r.more) console.log('discord', JSON.stringify(r));
       } catch (e) { errors.push(`discord: ${String((e && e.message) || e)}`); }
     }
     if (errors.length) { console.log(errors.join('; ')); throw new Error(errors.join('; ')); }
   },
 };
+
+// Ask GitHub to run the guide check (the workflow_dispatch of .github/workflows/guide-check.yml) on main.
+const GUIDE_CHECK = 'https://api.github.com/repos/Digifais/bisbound/actions/workflows/guide-check.yml/dispatches';
+async function startGuideCheck(env) {
+  const r = await fetch(GUIDE_CHECK, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'Content-Type': 'application/json',
+      'User-Agent': 'bisbound-worker',
+    },
+    body: JSON.stringify({ ref: 'main' }),
+  });
+  if (r.status !== 204 && r.status !== 200) throw new Error(`GitHub answered ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  const exp = Date.parse(r.headers.get('github-authentication-token-expiration') || ''); // e.g. "2027-12-12 16:00:00 UTC"
+  return { started: true, expires: Number.isNaN(exp) ? null : exp };
+}
 
 const CLEANUP_UID = 'svc-bnet-cleanup';
 const PAGE = 300;

@@ -5,11 +5,10 @@
 # Needs, once: Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and approve pull requests".
 name: Check the Wowhead guides
 
+# It has no schedule of its own: GitHub skipped every scheduled run on this repository. The Cloudflare Worker starts it
+# at 04:15 and 16:15 UTC instead (tools/bnet-worker.js, "Guide check"), through workflow_dispatch.
 on:
-  schedule:
-    - cron: '23 4 * * *' # every day at 04:23 UTC
-    - cron: '23 16 * * *' # and at 16:23 UTC, as a backup: GitHub sometimes drops a scheduled run without a trace
-  workflow_dispatch: # and by hand: Actions → Check the Wowhead guides → Run workflow
+  workflow_dispatch: # by the Worker, and by hand: Actions → Check the Wowhead guides → Run workflow
 
 permissions:
   contents: write
