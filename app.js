@@ -2000,7 +2000,7 @@
       </div>
       <h2 class="lgroup"><span>For your guild</span></h2>
       <div class="lpoints">
-        ${point('inv_letter_15', 'Raid calendar', 'Officers plan raids and other events. Sign up in one click, see the raid by class and your raid group, who needs which drop and who&#39;s ready, and mark when you&#39;re away.')}
+        ${point('inv_letter_15', 'Raid calendar', 'Officers plan raids and other events. Sign up in one click, see the raid by role and your raid group, who needs which drop and who&#39;s ready, and mark when you&#39;re away.')}
         ${point('inv_box_01', 'Who needs what', 'Per dungeon and boss: everyone&#39;s upgrades and wishlists, so loot goes where it helps most.')}
         ${point('inv_banner_02', 'Roster', 'Everyone&#39;s characters, how close each one is to BiS, and how many of the last raids they came to.')}
       </div>
@@ -2475,7 +2475,7 @@
     const late = e.start <= Date.now() && e.type === 'raid';
     const pickSel = x => (G.officer && x.status !== 'no' ? `<select class="supick" data-supick="${esc(x.eid)}_${esc(x.uid)}" aria-label="Officers' pick for ${esc(x.char)}">
         ${[['', '—'], ['confirmed', 'Confirmed'], ['bench', 'Bench']].concat(late || x.pick === 'noshow' ? [['noshow', 'No-show']] : []).map(([v, l]) => `<option value="${v}" ${x.pick === v ? 'selected' : ''}>${l}</option>`).join('')}</select>` : '');
-    // compact (in the class columns): the player's name only shows when you point at the character
+    // compact (in the role columns): the player's name only shows when you point at the character
     const rdy = x => { const r = x.status !== 'no' && readiness(x); return r ? `<span class="rdy" title="${esc(rdyTitle(r))}">${r.pct}%</span>` : ''; };
     const row = (x, tag = '', compact = false) => `<div class="surow${x.uid === uid() ? ' mine' : ''}">
         <span class="sunum">${lu.order.get(x.uid) || ''}</span>${icon(x)}
@@ -2490,8 +2490,14 @@
       : `<div class="surow"><span class="sunum"></span><b>${esc(a.m.name)}</b>${awayTag(a.away)}${a.away.note ? `<small class="sunote">${esc(a.away.note)}</small>` : ''}</div>`);
     const group = (title, list, fn) => (list.length ? `<div class="sugroup"><h3 class="sub-h">${title} <small>${list.length}</small></h3><div class="sulist">${list.map(fn).join('')}</div></div>` : '');
     const pill = (label, n, cap) => `<span class="${cap && n >= cap ? 'ok' : ''}">${label} ${n}${cap ? `/${cap}` : ''}</span>`;
-    const melee = lu.raid.filter(x => x.role === 'dps' && MELEE.has(`${x.cls}-${x.spec}`)).length;
-    const cols = Object.keys(CLASSES).map(k => [k, lu.raid.filter(x => x.cls === k)]).filter(([, l]) => l.length);
+    // the raid by role, as the Discord post shows it: [name, icon, colour, players, spots]
+    const isMelee = x => MELEE.has(`${x.cls}-${x.spec}`);
+    const cols = [
+      ['Tanks', 'ability_warrior_defensivestance', '#6ea8dc', lu.raid.filter(x => x.role === 'tank'), e.tanks],
+      ['Healers', 'spell_holy_flashheal', '#6fcf7b', lu.raid.filter(x => x.role === 'healer'), e.healers],
+      ['Melee', 'ability_meleedamage', '#e06b5c', lu.raid.filter(x => x.role !== 'tank' && x.role !== 'healer' && isMelee(x))],
+      ['Ranged', 'spell_fire_flamebolt', '#c08be0', lu.raid.filter(x => x.role !== 'tank' && x.role !== 'healer' && !isMelee(x))],
+    ];
     // your sign-up: one click on the character (and spec) you bring
     const opts = Object.values(L.chars).flatMap(c => [[c, false]].concat(c.spec2 ? [[c, true]] : []));
     const cur = mine && L.chars[mine.charId] ? `${mine.charId}|${mine.spec === L.chars[mine.charId].spec2 ? 1 : 0}` : `${rawC().id}|${offOn(rawC()) ? 1 : 0}`;
@@ -2514,16 +2520,15 @@
       </form>`;
     const signupBlock = `
       <div class="evcounts">
-        ${pill('Tanks', lu.n.tank, e.tanks)}${pill('Healers', lu.n.healer, e.healers)}${pill('Melee', melee)}${pill('Ranged', lu.n.dps - melee)}
         ${pill(e.type === 'raid' ? 'In the raid' : 'Coming', lu.raid.length, e.size)}
         ${lu.bench.length ? `<span>Bench ${lu.bench.length}</span>` : ''}${lu.tent.length ? `<span>Tentative ${lu.tent.length}</span>` : ''}${lu.absent.length ? `<span>Absent ${lu.absent.length}</span>` : ''}
       </div>
       <p class="suclose">${open ? `Sign-ups close <b>${esc(fmtDay(closes))} ${esc(fmtTime(closes))}</b> (${esc(closeLabel(Number(e.close) || 0))}).`
         : `Sign-ups closed ${esc(fmtDay(closes))} ${esc(fmtTime(closes))}.${!G.officer ? '' : late ? ' Pick No-show for anyone who didn\'t come: attendance counts the raid and the bench.' : ' Officers can still confirm and bench.'}`}</p>
       ${form}
-      ${cols.length ? `<div class="clscols${G.officer ? ' picks' : ''}">${cols.map(([k, l]) => `<div class="clscol" style="--cc:${classColor(k)}">
-          <div class="clshead"><img src="${ICON('classicon_' + k, 'small')}" alt=""><b>${esc(CLASSES[k].name)}</b><small>${l.length}</small></div>
-          ${l.map(x => row(x, '', true)).join('')}</div>`).join('')}</div>` : `<p class="fineprint">Nobody ${open ? 'has signed up yet' : 'signed up'}.</p>`}
+      ${lu.raid.length ? `<div class="clscols roles${G.officer ? ' picks' : ''}">${cols.map(([name, ic, cc, l, cap]) => `<div class="clscol" style="--cc:${cc}">
+          <div class="clshead"><img src="${ICON(ic, 'small')}" alt=""><b>${name}</b><small class="${cap && l.length >= cap ? 'ok' : ''}">${l.length}${cap ? `/${cap}` : ''}</small></div>
+          ${l.length ? l.map(x => row(x, '', true)).join('') : '<p class="clsnone">\u2014</p>'}</div>`).join('')}</div>` : `<p class="fineprint">Nobody ${open ? 'has signed up yet' : 'signed up'}.</p>`}
       <div class="suextra">
         ${group('Bench', lu.bench, b => row(b.x, `<small class="why">${why[b.why]}</small>`))}
         ${group('Tentative', lu.tent, x => row(x))}
