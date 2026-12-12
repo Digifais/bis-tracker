@@ -1362,16 +1362,20 @@
     const ids = list => (Array.isArray(list) ? list : []).map(Number).filter(Boolean).slice(0, 100);
     const slots = (list, f) => Array.from({ length: 17 }, (_, n) => { const x = Array.isArray(list) ? list[n] : null; return x && Number(x.id) ? f(x) : null; });
     const set = slots(m.set, x => Object.assign({ id: Number(x.id) }, Number(x.randomSuffix) ? { randomSuffix: Number(x.randomSuffix) } : {}, Number(x.enchant) ? { enchant: Number(x.enchant) } : {}));
-    const runners = slots(m.runners, x => Object.assign({ id: Number(x.id), d: num(x.d), e: num(x.err) }, x.two ? { two: true } : {}, Number(x.with) ? { with: Number(x.with) } : {}));
-    const meta = {};
+    const runners = slots(m.runners, x => Object.assign({ id: Number(x.id), d: num(x.d), e: num(x.err) }, Number(x.rs) ? { rs: Number(x.rs) } : {}, x.two ? { two: true } : {},
+      Number(x.with) ? { with: Number(x.with) } : {}, Number(x.with) && Number(x.withRs) ? { withRs: Number(x.withRs) } : {}));
+    const meta = {}, suffixes = {};
     for (const [id, v] of Object.entries(m.meta && typeof m.meta === 'object' ? m.meta : {}).slice(0, 80)) {
       if (Number(id) && Array.isArray(v)) meta[Number(id)] = [String(v[0] || '').slice(0, 80), ICON_NAME.test(v[1]) ? v[1] : '', Number.isInteger(v[2]) ? Math.max(0, Math.min(7, v[2])) : 4];
+    }
+    for (const [rs, v] of Object.entries(m.suffixes && typeof m.suffixes === 'object' ? m.suffixes : {}).slice(0, 60)) {
+      if (Number(rs) && typeof v === 'string') suffixes[Number(rs)] = v.slice(0, 40); // "of the Owl"
     }
     const nums = a => (Array.isArray(a) ? a.slice(0, 64).map(x => num(x) || 0) : []);
     const st = x => ({ s: nums(x && x.s), p: nums(x && x.p) });
     const res = {
       at: Date.now(), base: r.base, sig: r.sig, setAt: r.setAt, metric: r.metric, it: num(m.iterations) || r.it, final: num(m.final),
-      v0: num(m.v0), v: num(m.v), e: num(m.err), set, two: !!m.twoHand, runners, meta, rounds: num(m.rounds), sims: num(m.sims), n: r.n,
+      v0: num(m.v0), v: num(m.v), e: num(m.err), set, two: !!m.twoHand, runners, meta, suffixes, rounds: num(m.rounds), sims: num(m.sims), n: r.n,
       stats: { base: st(m.stats && m.stats.base), set: st(m.stats && m.stats.set) },
       missing: ids(m.missing), random: ids(m.random), unknown: ids(m.unknownWorn), failed: ids(m.failed), noOff: ids(m.noOff),
     };
@@ -1485,9 +1489,14 @@
     for (const x of (c.worn ? c.worn.items : [])) out.add(x.id);
     return out;
   }
-  function bisItem(res, id) {
+  // An item's name (with its random suffix: "Tearfall Bracers of Shadow Wrath"), icon, quality and Wowhead link
+  function bisItem(res, id, rs) {
     const g = META.item[id], e = LOOT_BY_ID.get(id), w = res.meta[id] || [];
-    return { name: (g && g.n) || (e && e.n) || w[0] || `Item #${id}`, icon: (g && g.i) || (e && e.i) || w[1] || 'inv_misc_questionmark', q: (g && g.q) ?? (e && Number.isInteger(e.q) ? e.q : w[2] ?? 4) };
+    const suffix = rs && res.suffixes && res.suffixes[rs] ? ` ${res.suffixes[rs]}` : '';
+    return {
+      name: ((g && g.n) || (e && e.n) || w[0] || `Item #${id}`) + suffix, icon: (g && g.i) || (e && e.i) || w[1] || 'inv_misc_questionmark',
+      q: (g && g.q) ?? (e && Number.isInteger(e.q) ? e.q : w[2] ?? 4), href: `${WOWHEAD}/item=${id}${rs ? `?bonus=${rs}` : ''}`, // Wowhead's tooltip with that suffix, as WoWSims links it
+    };
   }
   // Where an item comes from: your gear, a raid's boss, or the pre-raid list's source
   function bisFrom(c, id, own) {
@@ -1505,25 +1514,25 @@
   function bisSlot(c, res, n, base, owned) {
     const x = res.set[n], label = `<span class="dlabel">${esc(simSlotName(c, n))}</span>`;
     if (!x) return `<div class="bslot">${label}<span class="dname none">${n === 15 && res.two ? 'Empty: the main hand is two-handed' : 'Empty'}</span></div>`;
-    const it = bisItem(res, x.id), own = base.some(b => b && b.id === x.id);
-    const old = base[n] && base[n].id !== x.id ? bisItem(res, base[n].id).name : '';
+    const it = bisItem(res, x.id, x.randomSuffix), own = base.some(b => b && b.id === x.id);
+    const old = base[n] && base[n].id !== x.id ? bisItem(res, base[n].id, base[n].randomSuffix).name : '';
     const r = res.runners[n], M = res.metric === 'tps' ? 'TPS' : 'DPS';
     let next = '';
     if (r && r.d != null) {
-      const ri = bisItem(res, r.id), m2 = r.e != null ? 2 * r.e : 0;
-      const extra = r.two ? ' (a two-hander)' : r.with ? ` with ${esc(bisItem(res, r.with).name)}` : '';
+      const ri = bisItem(res, r.id, r.rs), m2 = r.e != null ? 2 * r.e : 0;
+      const extra = r.two ? ' (a two-hander)' : r.with ? ` with ${esc(bisItem(res, r.with, r.withRs).name)}` : '';
       // within the margin, the sims can't tell the two apart: the search keeps an item only for a real gain
       const by = Math.abs(r.d) < 0.05 ? `<b class="same">the same in the sim</b>`
         : Math.abs(r.d) <= m2 ? `<b class="same">about the same (${signed(r.d)} ±${fmtN(m2)} ${M})</b>` : `<b class="${r.d > 0 ? 'up' : 'down'}">${signed(r.d)} ${M}</b>`;
-      next = `<div class="bnext">Next best: <a class="q${ri.q}" href="${WOWHEAD}/item=${r.id}" target="_blank" rel="noopener">${esc(ri.name)}</a>${extra}, ${by}</div>`;
+      next = `<div class="bnext">Next best: <a class="q${ri.q}" href="${ri.href}" target="_blank" rel="noopener">${esc(ri.name)}</a>${extra}, ${by}</div>`;
     }
     const have = own ? '<span class="chip have">In your gear</span>' : owned.has(x.id) ? '<span class="chip have">You have it</span>' : '';
     return `<div class="bslot">
       <span class="slot q${it.q}"><img src="${ICON(it.icon)}" alt="" loading="lazy"></span>
       <div class="btext">
         ${label}
-        <div class="ititle"><a class="iname q${it.q}" href="${WOWHEAD}/item=${x.id}" target="_blank" rel="noopener">${esc(it.name)}</a>${have}</div>
-        <div class="isrc">${bisFrom(c, x.id, own)}${old ? `<span>in place of ${esc(old)}</span>` : ''}</div>
+        <div class="ititle"><a class="iname q${it.q}" href="${it.href}" target="_blank" rel="noopener">${esc(it.name)}</a>${have}</div>
+        <div class="isrc">${bisFrom(c, x.id, own)}${x.randomSuffix && !own ? '<span>Random enchantment: this one sims best</span>' : ''}${old ? `<span>in place of ${esc(old)}</span>` : ''}</div>
         ${next}
       </div>
     </div>`;
@@ -1607,10 +1616,10 @@
         <div class="bisdoll">${BIS_COLS.map(col => `<div class="col">${col.map(n => bisSlot(c, res, n, base, owned)).join('')}</div>`).join('')}</div>
         ${bisStats(c, res)}
       </div>
-      <p class="hint">“Next best” is the best other item for that slot with the rest of this gear: what you lose without it.</p>
+      <p class="hint">“Next best” is the best other item for that slot with the rest of this gear: what you lose without it. An item with a random enchantment (“of the Owl”) is shown with the one that sims best, out of the few your stats make best.</p>
       ${res.failed && res.failed.length ? `<p class="hint">Couldn't be simmed: ${names(res.failed)}.</p>` : ''}
       ${res.missing && res.missing.length ? `<p class="hint">Not in WoWSims' database yet, so left out: ${names(res.missing)}.</p>` : ''}
-      ${res.random && res.random.length ? `<p class="hint">Left out, because their stats come with a random enchantment (“of the Owl”): ${names(res.random)}.</p>` : ''}
+      ${res.random && res.random.length ? `<p class="hint">Left out, because WoWSims doesn't know their random enchantments (“of the Owl”) yet: ${names(res.random)}.</p>` : ''}
       ${res.noOff && res.noOff.length ? `<p class="hint">Left out, because there's no one-hander to hold with them: ${names(res.noOff)}.</p>` : ''}
       ${res.unknown && res.unknown.length ? `<p class="hint">WoWSims doesn't know ${names(res.unknown)} from your gear yet, so ${res.unknown.length === 1 ? 'that slot was' : 'those slots were'} simmed empty.</p>` : ''}
     </div>`;
