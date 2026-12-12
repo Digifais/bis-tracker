@@ -272,6 +272,10 @@
     join: null,          // { gid, code, name } from an invite link
     dlink: null,         // { code, name, exp, busy } from the Discord bot's "Link to BiSbound" button
     gfilter: 'all',
+    lootView: null,      // a raid event's Loot tab: 'pick' (reserve items), 'all' (all reserves), 'needs'; null = by the state
+    srScope: null,       // the reserve picker: 'up', 'cls', 'all'; null = your upgrades if any, else what your class can use
+    srSlot: '',          // the reserve picker's slot ('' = every slot, else the loot table's slot number)
+    srq: '',             // the reserve picker's search
     gwish: false,
     addChar: false,
     pick: null,          // the Battle.net character being added: { i, busy, guess: { spec, spec2 }, note }
@@ -1259,22 +1263,24 @@
   }
 
   /* what the set is built from */
-  // The raid drops the character can use: its armor, weapons and ranged slot, and class-only items for its class.
+  // Whether the character can use a raid drop: its armor, weapons and ranged slot, and class-only items for its class.
   // Physical specs skip cloth (cloaks aside): the raids' cloth is for casters and healers.
-  function raidPool(c, raids) {
+  function canUse(e, c) {
     const g = SIM_GEAR[c.cls], cls = SIM_CLASS[c.cls], sk = specKey(c);
-    if (!g) return [];
+    if (!g) return false;
     const physical = MELEE.has(sk) || ['warrior', 'rogue', 'hunter'].includes(c.cls) || sk === 'druid-feral-tank';
+    if (Array.isArray(e.c) && e.c.length && !e.c.includes(cls)) return false;
+    if (e.t >= 1 && e.t <= 10) return !e.a || (e.a <= g.armor && !(physical && e.a === 1 && e.t !== 4));
+    if (e.t === 11 || e.t === 12) return true;
+    if (e.t === 13) return g.weapons.includes(e.h === 4 && [1, 4, 9].includes(e.w) ? `two:${e.w}` : e.w);
+    if (e.t === 14) return g.ranged.includes(e.rw);
+    return false;
+  }
+  // The raid drops the character can use
+  function raidPool(c, raids) {
+    if (!SIM_GEAR[c.cls]) return [];
     const every = !raids || LOOT.raids.every(r => raids.includes(r.key));
-    return LOOT.items.filter(e => {
-      if (!every && !raids.includes(e.r)) return false;
-      if (Array.isArray(e.c) && e.c.length && !e.c.includes(cls)) return false;
-      if (e.t >= 1 && e.t <= 10) return !e.a || (e.a <= g.armor && !(physical && e.a === 1 && e.t !== 4));
-      if (e.t === 11 || e.t === 12) return true;
-      if (e.t === 13) return g.weapons.includes(e.h === 4 && [1, 4, 9].includes(e.w) ? `two:${e.w}` : e.w);
-      if (e.t === 14) return g.ranged.includes(e.rw);
-      return false;
-    });
+    return LOOT.items.filter(e => (every || raids.includes(e.r)) && canUse(e, c));
   }
   // The guide's whole pre-raid list for the spec, for the character's faction. The character's rules (Settings) don't
   // narrow it: the sim weighs every item, PvP and crafted ones too.
@@ -2474,14 +2480,33 @@
   const srOf = e => (Number.isInteger(e.sr) ? e.sr : e.type === 'raid' ? 2 : 0);
   const hrOf = e => (Array.isArray(e.hr) ? e.hr.filter(Number.isInteger) : []);
   const lootRaidOf = e => { const r = raidOf(e); return (r && LOOT.raids.find(x => x.zone === r.zone)) || null; };
-  const lootOf = e => { const r = lootRaidOf(e); return r ? LOOT.items.filter(l => l.r === r.key) : []; };
-  const myReserveRaw = e => (G.reserves.find(r => r.eid === e.id && r.uid === uid()) || {}).items || [];
+  // What you reserve is what drops: an item, or for a tier piece its token (one token drops, and each of its classes turns
+  // it in for their own piece). A drop's id is the item's, or the token's.
+  const TOKENS = new Map(); // token id -> { n, pieces }
+  for (const l of LOOT.items) if (l.tok) { if (!TOKENS.has(l.tok)) TOKENS.set(l.tok, { n: l.tn || `Token #${l.tok}`, pieces: [] }); TOKENS.get(l.tok).pieces.push(l); }
+  const dropOf = id => { const l = LOOT_BY_ID.get(id); return l && l.tok ? l.tok : id; };
+  const DROPS = new Map(); // raid key -> its drops in the loot table's order: { id, b (boss), t (slot), l (the item) or pieces }
+  function lootOf(e) {
+    const r = lootRaidOf(e);
+    if (!r) return [];
+    if (!DROPS.has(r.key)) {
+      const out = new Map();
+      for (const l of LOOT.items) {
+        if (l.r !== r.key || out.has(dropOf(l.id))) continue;
+        out.set(dropOf(l.id), l.tok ? { id: l.tok, b: l.b, t: l.t, pieces: TOKENS.get(l.tok).pieces } : { id: l.id, b: l.b, t: l.t, l });
+      }
+      DROPS.set(r.key, [...out.values()]);
+    }
+    return DROPS.get(r.key);
+  }
+  const myReserve = e => [...new Set(((G.reserves.find(r => r.eid === e.id && r.uid === uid()) || {}).items || []).map(dropOf))];
   // the reserves that count: of the players in the raid or on the bench, with the character they bring now
   function reservesIn(e, lu) {
     const ins = new Map([...lu.raid, ...lu.bench.map(b => b.x)].map(x => [x.uid, x]));
-    const ok = new Set(lootOf(e).map(l => l.id));
+    const ok = new Set(lootOf(e).map(d => d.id));
     return G.reserves.filter(r => r.eid === e.id && ins.has(r.uid))
-      .map(r => ({ ...r, char: ins.get(r.uid).char, cls: ins.get(r.uid).cls, items: r.items.filter(id => ok.has(id)) })).filter(r => r.items.length);
+      .map(r => ({ ...r, char: ins.get(r.uid).char, cls: ins.get(r.uid).cls, items: [...new Set(r.items.map(dropOf))].filter(id => ok.has(id)) }))
+      .filter(r => r.items.length);
   }
   // a raid drop as an item to show: with the gear lists' details when they have it, else from the loot table
   function lootIt(id) {
@@ -2489,13 +2514,39 @@
     return META.item[id] ? { id, name: META.item[id].n || l.n || `Item #${id}`, src: ITEM_SRC.get(id) }
       : { id, custom: true, name: l.n || `Item #${id}`, q: l.q, icon: l.i, wh: id };
   }
+  // a drop to show: a token as its piece for the class cls, else under the token's own name
+  function dropIt(id, cls) {
+    const tk = TOKENS.get(id);
+    if (!tk) return lootIt(id);
+    const p = cls && tk.pieces.find(x => (x.c || []).includes(SIM_CLASS[cls]));
+    if (p) return { ...lootIt(p.id), token: tk.n, piece: p };
+    return { id, custom: true, name: tk.n, q: tk.pieces[0].q, icon: tk.pieces[0].i, wh: id, token: tk.n };
+  }
+  const dropName = id => (TOKENS.get(id) || {}).n || lootIt(id).name;
+  const bossOfDrop = id => (LOOT_BY_ID.get(id) || (TOKENS.has(id) ? TOKENS.get(id).pieces[0] : {})).b || '';
+  // what a drop is, as the game says it: "Plate Waist", "One-Hand Sword", "Libram" (and the classes that can use it)
+  const A_NAME = { 1: 'Cloth', 2: 'Leather', 3: 'Mail', 4: 'Plate' };
+  const T_NAME = { 1: 'Head', 2: 'Neck', 3: 'Shoulder', 4: 'Back', 5: 'Chest', 6: 'Wrist', 7: 'Hands', 8: 'Waist', 9: 'Legs', 10: 'Feet', 11: 'Finger', 12: 'Trinket', 13: 'Weapon', 14: 'Ranged' };
+  const W_NAME = { 1: 'Axe', 2: 'Dagger', 3: 'Fist Weapon', 4: 'Mace', 5: 'Held In Off-hand', 6: 'Polearm', 7: 'Shield', 8: 'Staff', 9: 'Sword' };
+  const H_NAME = { 1: 'Main Hand', 2: 'One-Hand', 3: 'Off Hand', 4: 'Two-Hand' };
+  const RW_NAME = { 1: 'Bow', 2: 'Crossbow', 3: 'Gun', 4: 'Thrown', 5: 'Wand', 6: 'Idol', 7: 'Libram', 8: 'Totem' };
+  const CLS_OF_SIM = Object.fromEntries(Object.entries(SIM_CLASS).map(([k, v]) => [v, k]));
+  const simClassNames = ns => [...new Set(ns)].map(n => (CLASSES[CLS_OF_SIM[n]] || {}).name).filter(Boolean).join(', ');
+  function lootType(l) {
+    const t = l.t !== 2 && l.t !== 4 && l.t <= 10 && A_NAME[l.a] ? `${A_NAME[l.a]} ${T_NAME[l.t]}`
+      : l.t === 13 ? (l.w === 5 ? W_NAME[5] : [H_NAME[l.h], W_NAME[l.w]].filter(Boolean).join(' ') || 'Weapon')
+      : l.t === 14 ? RW_NAME[l.rw] || 'Ranged' : T_NAME[l.t] || '';
+    const cl = simClassNames(l.c || []);
+    return t + (cl ? ` · ${cl}` : '');
+  }
+  const dropType = d => (d.pieces ? `Tier token · ${T_NAME[d.t] || ''} · ${simClassNames(d.pieces.flatMap(p => p.c || []))}` : lootType(d.l));
   // the boss a raid drop is listed under on the Loot tab: as the gear lists place it, else the loot table's boss
   const NPC_BY_NAME = new Map();
   function lootBoss(id, key) {
-    const s = ITEM_SRC.get(id);
+    const s = ITEM_SRC.get(id) || (TOKENS.has(id) ? ITEM_SRC.get(TOKENS.get(id).pieces[0].id) : null);
     if (s && instKeyOfSrc(s) === key) return bossKeyOf({ src: s });
     if (!NPC_BY_NAME.size) for (const [n, v] of Object.entries(META.npc)) if (v && v.n) NPC_BY_NAME.set(v.n, n);
-    const b = (LOOT_BY_ID.get(id) || {}).b || '';
+    const b = bossOfDrop(id);
     return NPC_BY_NAME.has(b) ? 'npc:' + NPC_BY_NAME.get(b) : b ? 'b:' + b : '';
   }
   const pairOf = v => (Array.isArray(v) && v.length === 2 && v.every(n => Number.isInteger(n) && n >= 0 && n <= 999) && v[0] <= v[1] ? v : null);
@@ -2736,18 +2787,183 @@
   }
 
   // Loot for this raid: per boss, which of the players signed up need each drop (BiS upgrades, and wishlist items)
+  // Everything the Loot tab's reserves need: the reserves that count (by drop), yours, and the character you bring
+  function srCtx(e, lu) {
+    const srs = reservesIn(e, lu), srBy = new Map();
+    for (const r of srs) for (const id of r.items) { if (!srBy.has(id)) srBy.set(id, []); srBy.get(id).push(r); }
+    for (const v of srBy.values()) v.sort((a, b) => a.char.localeCompare(b.char));
+    const su = mySignup(e.id), card = su && cardFor(su);
+    const inIt = !!su && [...lu.raid, ...lu.bench.map(b => b.x)].some(x => x.uid === uid());
+    const ids = l => new Set((l || []).map(Number).map(dropOf));
+    const need = card ? new Set([...ids(card.needs), ...(card.spec2 ? ids(card.needs2) : [])]) : new Set(), wish = card ? ids(card.wish) : new Set();
+    const max = srOf(e), open = suOpen(e);
+    return { srs, srBy, hard: new Set(hrOf(e)), ch: su ? { cls: su.cls, spec: su.spec } : null, inIt, need, wish, max, open,
+      mine: (srs.find(r => r.uid === uid()) || {}).items || [], can: open && inIt && max > 0 };
+  }
+  // A player's reserve, as a chip; officers can take it off
+  const srChip = (r, id) => `<span class="who-chip sr${r.uid === uid() ? ' mine' : ''}" style="color:${classColor(r.cls)}" title="${esc(r.name)} reserved this">${esc(r.char)}${G.officer
+    ? `<button type="button" class="srx" data-act="srdrop" data-sid="${esc(r.eid)}_${esc(r.uid)}" data-id="${id}" aria-label="Take ${esc(r.char)}'s reserve off" title="Take this reserve off">×</button>` : ''}</span>`;
+
   function renderLoot(e, lu) {
+    const x = srCtx(e, lu);
+    if (!x.max) return `<p class="fineprint">Soft reserves are off for this event.${G.officer ? ' Officers turn them on with Edit.' : ''}</p>${renderNeedList(e, lu, x)}`;
+    const views = [['pick', x.open ? 'Reserve items' : 'Loot table'], ['all', `All reserves <small>${x.srs.length}</small>`], ['needs', 'Who needs what']];
+    const v = views.some(([k]) => k === UI.lootView) ? UI.lootView : x.open ? 'pick' : 'all';
+    return `${renderMyReserves(e, x)}
+      <div class="srseg" role="tablist" aria-label="Loot">${views.map(([k, l]) => `<button type="button" role="tab" class="${v === k ? 'on' : ''}" aria-selected="${v === k}" data-act="lootview" data-v="${k}">${l}</button>`).join('')}</div>
+      ${v === 'pick' ? renderSrPicker(e, x) : v === 'all' ? renderAllReserves(e, lu, x) : renderNeedList(e, lu, x)}`;
+  }
+
+  // Your reserves: one slot each, filled or free
+  function renderMyReserves(e, x) {
+    const closes = closesAt(e), when = `${fmtDay(closes)} ${fmtTime(closes)}`;
+    let body;
+    if (x.inIt) {
+      const slots = [];
+      for (let i = 0; i < Math.max(x.max, x.mine.length); i++) {
+        const id = x.mine[i];
+        if (id == null) {
+          slots.push(`<div class="srslot empty"><span class="srslot-n">${i + 1}</span>${x.open ? 'Free: click an item below' : 'Not used'}</div>`);
+          continue;
+        }
+        const it = dropIt(id, x.ch && x.ch.cls), n = (x.srBy.get(id) || []).length;
+        slots.push(`<div class="srslot">${slotIcon(it)}<div class="srslot-t">${itemLink(it)}<small>${esc(bossOfDrop(id))} · ${n > 1
+          ? `<b class="srvs">${n - 1} other${n > 2 ? 's' : ''} reserved it too</b>` : 'nobody else yet'}</small></div>${x.open
+          ? `<button type="button" class="srx big" data-act="srdel" data-eid="${esc(e.id)}" data-id="${id}" aria-label="Take ${esc(it.name)} off your reserves" title="Take it off">×</button>` : ''}</div>`);
+      }
+      body = `<div class="srslots">${slots.join('')}</div>`;
+    } else {
+      body = `<p class="srwhy">${x.open ? 'Sign up as Coming, Late or Bench to reserve. <button type="button" class="linkbtn" data-act="evview" data-v="signups">Go to Sign-ups</button>'
+        : 'Only players in the raid or on the bench could reserve.'}</p>`;
+    }
+    const hard = [...x.hard];
+    return `<div class="srbox">
+      <div class="srhead"><b>Your soft reserves</b><span class="srcount">${x.inIt ? `${x.mine.length} of ${x.max}` : `${x.max} per player`}</span>
+        <small>${x.open ? `Open until ${esc(when)}, when sign-ups close` : `Locked since ${esc(when)}, when sign-ups closed`}</small></div>
+      ${body}
+      ${hard.length ? `<div class="srhard"><span class="srlab">Hard reserves</span>${hard.map(id => {
+        const it = dropIt(id, x.ch && x.ch.cls);
+        return `<span class="srit"><img src="${ICON(iconOf(it), 'small')}" alt="">${itemLink(it)}${G.officer
+          ? `<button type="button" class="srx" data-act="hrtoggle" data-eid="${esc(e.id)}" data-id="${id}" aria-label="Free ${esc(it.name)} for soft reserves" title="Free it for soft reserves">×</button>` : ''}</span>`;
+      }).join('')}<small>The officers decide who gets these: nobody can reserve them.</small></div>` : ''}
+      <p class="fineprint">When an item you reserved drops, everyone who reserved it rolls for it in the game.</p>
+    </div>`;
+  }
+
+  // The raid's loot as cards, boss by boss: click one to reserve it. Filters: your upgrades, what your class can use, or
+  // everything; a slot; and a search (it filters as you type, without drawing the page again).
+  const SR_SLOTS = [['', 'Every slot'], ['1', 'Head'], ['2', 'Neck'], ['3', 'Shoulders'], ['4', 'Back'], ['5', 'Chest'], ['6', 'Wrist'], ['7', 'Hands'],
+    ['8', 'Waist'], ['9', 'Legs'], ['10', 'Feet'], ['11', 'Rings'], ['12', 'Trinkets'], ['13', 'Weapons'], ['14', 'Ranged & relics']];
+  function renderSrPicker(e, x) {
+    const drops = lootOf(e), ch = x.ch, raid = (lootRaidOf(e) || {}).name || 'the raid';
+    const usable = d => !!ch && (d.pieces ? d.pieces.some(p => canUse(p, ch)) : canUse(d.l, ch));
+    const scopes = (ch ? [['up', 'Your upgrades', d => x.need.has(d.id) || x.wish.has(d.id)], ['cls', `Usable by your ${(CLASSES[ch.cls] || {}).name || 'class'}`, usable]] : [])
+      .concat([['all', 'Everything', () => true]]);
+    const scope = scopes.find(([k]) => k === UI.srScope) || (ch && drops.some(scopes[0][2]) ? scopes[0] : null) || scopes.find(([k]) => k === 'cls') || scopes[scopes.length - 1];
+    const inScope = drops.filter(scope[2]);
+    const slots = SR_SLOTS.filter(([k]) => !k || inScope.some(d => String(d.t) === k));
+    const slot = slots.some(([k]) => k === UI.srSlot) ? UI.srSlot : '';
+    const shown = inScope.filter(d => !slot || String(d.t) === slot);
+    const q = (UI.srq || '').trim().toLowerCase();
+    const text = d => {
+      const it = dropIt(d.id, ch && ch.cls);
+      return [it.name, it.token, d.b, d.pieces ? d.pieces.map(p => p.n).join(' ') : '', d.pieces ? dropType(d) : lootType(d.l)].join(' ').toLowerCase();
+    };
+    const bosses = new Map(drops.map(d => [d.b, []])); // the bosses in the loot table's order, whatever the filters
+    for (const d of shown) bosses.get(d.b).push(d);
+    for (const [b, ds] of bosses) if (!ds.length) bosses.delete(b);
+    const rank = d => (x.mine.includes(d.id) ? 0 : x.need.has(d.id) || x.wish.has(d.id) ? 1 : 2);
+    let any = false;
+    const groups = [...bosses].map(([b, ds]) => {
+      const cards = ds.sort((a, c) => rank(a) - rank(c) || a.t - c.t || dropName(a.id).localeCompare(dropName(c.id))).map(d => {
+        const s = text(d), hit = !q || s.includes(q);
+        return [hit, srCard(e, x, d, s, !hit)];
+      });
+      const n = cards.filter(([hit]) => hit).length;
+      any = any || n > 0;
+      return `<section class="srboss"${n ? '' : ' hidden'}><h4>${esc(b)} <small>${ds.length} item${ds.length === 1 ? '' : 's'}</small></h4><div class="srgrid">${cards.map(([, h]) => h).join('')}</div></section>`;
+    });
+    const left = x.max - x.mine.length;
+    const hint = x.can ? (left > 0 ? `Click an item to reserve it: ${left} of ${x.max} left.` : x.max === 1 ? 'Click another item to swap your reserve for it.'
+      : `You've used all ${x.max}. Take one off above to pick another.`)
+      : !x.open ? 'Reserves are locked. The cards show who reserved what.' : G.officer ? 'Officers: HR on a card hard-reserves it.' : '';
+    return `<div class="srpicker${x.can && left <= 0 && x.max > 1 ? ' full' : ''}">
+      <div class="srfilters">
+        <form class="srfind" data-form="srfind" data-keep="srfind" role="search"><input type="search" name="q" data-srsearch value="${esc(UI.srq || '')}" placeholder="Search ${esc(raid)}'s loot" aria-label="Search the loot" autocomplete="off"></form>
+        <div class="srchips" role="group" aria-label="Show">${scopes.map(([k, l, f]) => `<button type="button" class="srchip${k === scope[0] ? ' on' : ''}" aria-pressed="${k === scope[0]}" data-act="srscope" data-v="${k}">${esc(l)} <small>${drops.filter(f).length}</small></button>`).join('')}</div>
+        <div class="srchips slots" role="group" aria-label="Slot">${slots.map(([k, l]) => `<button type="button" class="srchip${k === slot ? ' on' : ''}" aria-pressed="${k === slot}" data-act="srslot" data-v="${k}">${esc(l)}</button>`).join('')}</div>
+      </div>
+      ${hint ? `<p class="srhint">${hint}</p>` : ''}
+      ${groups.join('')}
+      <p class="empty-note srnone"${any ? ' hidden' : ''}>No items match${scope[0] === 'up' && !inScope.length ? `: none of ${esc(raid)}'s drops is on your BiS list or wishlist yet. Try Usable or Everything` : ''}.</p>
+    </div>`;
+  }
+  function srCard(e, x, d, search, hidden) {
+    const it = dropIt(d.id, x.ch && x.ch.cls), rs = x.srBy.get(d.id) || [];
+    const on = x.mine.includes(d.id), hard = x.hard.has(d.id), room = x.mine.length < x.max || x.max === 1;
+    const act = x.can && !hard; // when you're full, a click says so
+    const state = hard ? '<span class="srstate hr">Hard reserve</span>' : !x.can ? '' : on ? '<span class="srstate on">✓ Reserved</span>'
+      : room ? `<span class="srstate add">${x.mine.length >= x.max ? 'Swap' : '+ Reserve'}</span>` : '';
+    const type = it.piece ? lootType(it.piece) : d.pieces ? dropType(d) : lootType(d.l);
+    const tags = (x.need.has(d.id) ? '<span class="srtag up">▲ Upgrade</span>' : '') + (x.wish.has(d.id) ? '<span class="srtag up">★ Wishlist</span>' : '')
+      + (rs.length ? `<span class="srtag n" title="Reserved by ${esc(rs.map(r => r.char).join(', '))}">${rs.length} reserved: ${rs.slice(0, 3).map(r => `<b style="color:${classColor(r.cls)}">${esc(r.char)}</b>`).join(', ')}${rs.length > 3 ? ` +${rs.length - 3}` : ''}</span>` : '');
+    return `<div class="srcard${on ? ' on' : ''}${hard ? ' hr' : ''}${act ? '' : ' still'}"${act ? ` role="button" tabindex="0" aria-pressed="${on}" data-act="srtoggle" data-eid="${esc(e.id)}" data-id="${d.id}" title="${on ? 'Click to take it off your reserves' : room ? 'Click to reserve it' : `You've used all ${x.max} reserves: take one off first`}"` : ''} data-s="${esc(search)}"${hidden ? ' hidden' : ''}>
+        ${slotIcon(it)}
+        <div class="srcard-t">${itemLink(it)}<small>${esc(type)}</small>${it.piece ? `<small class="srtok">Drops as ${esc(it.token)}</small>` : ''}${tags ? `<div class="srtags">${tags}</div>` : ''}</div>
+        <div class="srcard-r">${state}${G.officer ? `<button type="button" class="hrbtn" data-act="hrtoggle" data-eid="${esc(e.id)}" data-id="${d.id}" title="${hard ? 'Free it for soft reserves' : 'Hard-reserve it: the officers decide who gets it, and nobody can soft-reserve it'}">${hard ? 'Free' : 'HR'}</button>` : ''}</div>
+      </div>`;
+  }
+  // The picker's search, as you type: no new page, so the field keeps the caret
+  function srFilter() {
+    const box = app.querySelector('.srpicker');
+    if (!box) return;
+    const q = (UI.srq || '').trim().toLowerCase();
+    let any = false;
+    for (const sec of box.querySelectorAll('.srboss')) {
+      let n = 0;
+      for (const c of sec.querySelectorAll('.srcard')) { const hit = !q || (c.dataset.s || '').includes(q); c.hidden = !hit; n += hit ? 1 : 0; }
+      sec.hidden = !n;
+      any = any || n > 0;
+    }
+    const none = box.querySelector('.srnone');
+    if (none) none.hidden = any;
+  }
+
+  // Every reserve: by boss and drop (who rolls for what when it drops), and by player
+  function renderAllReserves(e, lu, x) {
+    const ins = [...lu.raid, ...lu.bench.map(b => b.x)];
+    if (!x.srs.length) return `<p class="empty-note">Nobody reserved anything yet.${x.open ? ' Reserves show up here as players pick them.' : ''}</p>`;
+    const order = lootOf(e).map(d => d.b).filter((b, i, a) => a.indexOf(b) === i);
+    const byBoss = new Map();
+    for (const [id, rs] of x.srBy) { const b = bossOfDrop(id); if (!byBoss.has(b)) byBoss.set(b, []); byBoss.get(b).push([id, rs]); }
+    const bosses = [...byBoss].sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));
+    const without = ins.filter(s => !x.srs.some(r => r.uid === s.uid));
+    return `<h3 class="sub-h">By boss <small>${x.srBy.size} item${x.srBy.size === 1 ? '' : 's'} reserved</small></h3>
+      <div class="lootlist">${bosses.map(([b, list]) => `<div class="lboss"><div class="boss srbossname">${esc(b)}</div>${list
+        .sort((p, q) => q[1].length - p[1].length || dropName(p[0]).localeCompare(dropName(q[0])))
+        .map(([id, rs]) => { const it = dropIt(id); return `<div class="prow gneed">${slotIcon(it)}<div>${itemLink(it)}${x.hard.has(id) ? ' <span class="chip hr">Hard reserve</span>' : ''}<div class="whos srs">${rs.map(r => srChip(r, id)).join(' ')}</div></div><span class="count" title="${rs.length} roll for it">${rs.length > 1 ? rs.length : ''}</span></div>`; }).join('')}</div>`).join('')}</div>
+      <h3 class="sub-h">By player <small>${x.srs.length} of ${ins.length} reserved</small></h3>
+      <div class="srplayers">${[...x.srs].sort((a, b) => a.char.localeCompare(b.char)).map(r => `<div class="srp${r.uid === uid() ? ' mine' : ''}"><b style="color:${classColor(r.cls)}">${esc(r.char)}</b>${r.items.map(id => {
+        const it = dropIt(id, r.cls);
+        return `<span class="srit"><img src="${ICON(iconOf(it), 'small')}" alt="">${itemLink(it)}</span>`;
+      }).join('')}</div>`).join('')}</div>
+      ${without.length ? `<p class="fineprint">Didn't reserve${x.open ? ' yet' : ''}: ${without.map(s => `<span style="color:${classColor(s.cls)}">${esc(s.char)}</span>`).join(', ')}</p>` : ''}`;
+  }
+
+  // Who needs what: per boss, the drops the players signed up need (BiS upgrades, wishlists), with their reserves. A tier
+  // piece counts as its token, which is what drops.
+  function renderNeedList(e, lu, x) {
     const key = 'z' + raidOf(e).zone, inst = instOf(key);
-    const who = [...lu.raid.map(x => [x, '']), ...lu.bench.map(b => [b.x, 'bench']), ...lu.tent.map(x => [x, 'tentative'])];
-    const bosses = new Map(), placed = new Map(); // boss -> item -> [who]; item -> the boss it's listed under
+    const who = [...lu.raid.map(y => [y, '']), ...lu.bench.map(b => [b.x, 'bench']), ...lu.tent.map(y => [y, 'tentative'])];
+    const bosses = new Map(), placed = new Map(); // boss -> drop -> [who]; drop -> the boss it's listed under
     const at = (bk, id) => {
       if (!bosses.has(bk)) bosses.set(bk, new Map());
       const items = bosses.get(bk);
       if (!items.has(id)) items.set(id, []);
       return items.get(id);
     };
-    for (const [x, where] of who) {
-      const card = cardFor(x);
+    for (const [y, where] of who) {
+      const card = cardFor(y);
       if (!card) continue;
       const wishes = new Set((card.wish || []).map(Number)), main = new Set((card.needs || []).map(Number));
       const offNeeds = new Set(card.spec2 ? (card.needs2 || []).map(Number) : []);
@@ -2755,72 +2971,30 @@
         const os = !main.has(id) && offNeeds.has(id);
         const src = os ? srcFor(card, id, card.spec2) : srcFor(card, id);
         if (!src || instKeyOfSrc(src) !== key) continue;
-        if (!placed.has(id)) placed.set(id, bossKeyOf({ src }));
-        at(placed.get(id), id).push({ card, wish: wishes.has(id), os, where });
+        const did = dropOf(id);
+        if (!placed.has(did)) placed.set(did, bossKeyOf({ src }));
+        const ws = at(placed.get(did), did);
+        if (!ws.some(w => w.card === card)) ws.push({ card, wish: wishes.has(id), os, where });
       }
     }
     // reserved and hard-reserved drops show too, also when they're on nobody's list
-    const srs = reservesIn(e, lu), hard = new Set(hrOf(e)), srBy = new Map();
-    for (const r of srs) for (const id of r.items) { if (!srBy.has(id)) srBy.set(id, []); srBy.get(id).push(r); }
-    for (const id of new Set([...srBy.keys(), ...hard])) { if (!placed.has(id)) placed.set(id, lootBoss(id, key)); at(placed.get(id), id); }
+    for (const id of new Set([...x.srBy.keys(), ...x.hard])) { if (!placed.has(id)) placed.set(id, lootBoss(id, key)); at(placed.get(id), id); }
     const inRaid = ws => ws.filter(w => !w.where).length;
-    const nSr = id => (srBy.get(id) || []).length;
-    const srChip = (r, id) => `<span class="who-chip sr${r.uid === uid() ? ' mine' : ''}" style="color:${classColor(r.cls)}" title="${esc(r.name)} reserved this">${esc(r.char)}${G.officer
-      ? `<button type="button" class="srx" data-act="srdrop" data-sid="${esc(r.eid)}_${esc(r.uid)}" data-id="${id}" aria-label="Take ${esc(r.char)}'s reserve off" title="Take this reserve off">\u00d7</button>` : ''}</span>`;
-    const icon = it => `<img src="${ICON(iconOf(it), 'small')}" alt="">`;
+    const nSr = id => (x.srBy.get(id) || []).length;
     const chip = w => whoChip(w).replace('class="who-chip ', `class="who-chip ${w.where ? 'out' : ''} `).replace('title="', `title="${w.where ? esc(upFirst(w.where)) + ' · ' : ''}`);
     const order = [...bosses.keys()].sort((a, b) => (a === '') - (b === '') || bosses.get(b).size - bosses.get(a).size);
-    return `${renderReserves(e, lu, srs)}
-      <p class="fineprint">What the players signed up need from ${esc(inst.name)}: upgrades on their BiS list, and ★ wishlist items. <span class="os-key">OS</span> = off spec. Faded: on the bench or tentative. The number is how many in the raid want it. <span class="srlab">SR</span> who soft-reserved it.</p>
+    return `<p class="fineprint">What the players signed up need from ${esc(inst.name)}: upgrades on their BiS list, and ★ wishlist items. <span class="os-key">OS</span> = off spec. Faded: on the bench or tentative. The number is how many in the raid want it. <span class="srlab">SR</span> who soft-reserved it. A tier piece shows as the token it drops as.</p>
       ${order.length ? `<div class="lootlist">${order.map(bk => `<div class="lboss">${bk ? `<div class="boss">${bossHead(bk)}</div>` : ''}${[...bosses.get(bk).entries()]
         .sort((a, b) => nSr(b[0]) - nSr(a[0]) || inRaid(b[1]) - inRaid(a[1]) || b[1].length - a[1].length)
         .map(([id, ws]) => {
-          const it = lootIt(id), rs = srBy.get(id) || [];
+          const it = dropIt(id), rs = x.srBy.get(id) || [];
           ws.sort((a, b) => !!a.where - !!b.where || a.os - b.os || b.wish - a.wish || a.card.name.localeCompare(b.card.name));
-          rs.sort((a, b) => a.char.localeCompare(b.char));
-          return `<div class="prow gneed">${slotIcon(it)}<div>${itemLink(it)}${hard.has(id) ? ' <span class="chip hr">Hard reserve</span>' : ''}${ws.length ? `<div class="whos">${ws.map(chip).join(' ')}</div>` : ''}${rs.length
+          return `<div class="prow gneed">${slotIcon(it)}<div>${itemLink(it)}${x.hard.has(id) ? ' <span class="chip hr">Hard reserve</span>' : ''}${ws.length ? `<div class="whos">${ws.map(chip).join(' ')}</div>` : ''}${rs.length
             ? `<div class="whos srs"><span class="srlab">SR</span>${rs.map(r => srChip(r, id)).join(' ')}</div>` : ''}</div><span class="count">${inRaid(ws) || ''}</span></div>`;
         }).join('')}</div>`).join('')}</div>`
-      : `<p class="empty-note">Nobody signed up needs or reserved anything from ${esc(inst.name)} yet. Drops show up here once they're on someone's BiS list or wishlist, or reserved.</p>`}
-      ${srs.length ? `<h3 class="sub-h">Reserves by player <small>${srs.length}</small></h3><div class="srplayers">${[...srs].sort((a, b) => a.char.localeCompare(b.char))
-        .map(r => `<div class="srp${r.uid === uid() ? ' mine' : ''}"><b style="color:${classColor(r.cls)}">${esc(r.char)}</b>${r.items.map(id => { const it = lootIt(id); return `<span class="srit">${icon(it)}${itemLink(it)}</span>`; }).join('')}</div>`).join('')}</div>` : ''}`;
+      : `<p class="empty-note">Nobody signed up needs or reserved anything from ${esc(inst.name)} yet. Drops show up here once they're on someone's BiS list or wishlist, or reserved.</p>`}`;
   }
 
-  // The soft reserves box on the Loot tab: yours (and the picker while sign-ups are open), and the hard reserves.
-  function renderReserves(e, lu, srs) {
-    const max = srOf(e), open = suOpen(e), closes = closesAt(e);
-    if (!max) return `<div class="srbox"><p class="fineprint">Soft reserves are off for this event.${G.officer ? ' Officers turn them on with Edit.' : ''}</p></div>`;
-    const loot = lootOf(e), hard = new Set(hrOf(e));
-    const mine = (srs.find(r => r.uid === uid()) || {}).items || [];
-    const inIt = [...lu.raid, ...lu.bench.map(b => b.x)].some(x => x.uid === uid());
-    const count = new Map();
-    for (const r of srs) for (const id of r.items) count.set(id, (count.get(id) || 0) + 1);
-    const su = mySignup(e.id), card = su && cardFor(su);
-    const ups = new Set(card ? [...(card.needs || []), ...(card.wish || []), ...(card.spec2 ? card.needs2 || [] : [])].map(Number) : []);
-    const byBoss = list => { const m = new Map(); for (const l of list) { if (!m.has(l.b)) m.set(l.b, []); m.get(l.b).push(l); } return [...m]; };
-    const opt = l => `<option value="${l.id}">${esc(l.n)}${count.get(l.id) ? ` (${count.get(l.id)} SR)` : ''}</option>`;
-    const groups = list => byBoss(list).map(([b, ls]) => `<optgroup label="${esc(b)}">${ls.map(opt).join('')}</optgroup>`).join('');
-    const free = loot.filter(l => !hard.has(l.id) && !mine.includes(l.id));
-    const picker = `<select class="srpick" data-srpick="${esc(e.id)}" aria-label="Reserve an item"><option value="">Reserve an item\u2026</option>
-        ${free.some(l => ups.has(l.id)) ? `<optgroup label="Your upgrades from this raid">${free.filter(l => ups.has(l.id)).map(opt).join('')}</optgroup>` : ''}${groups(free)}</select>`;
-    const chipOf = (id, act) => {
-      const it = lootIt(id);
-      return `<span class="srit"><img src="${ICON(iconOf(it), 'small')}" alt="">${itemLink(it)}${act
-        ? `<button type="button" class="srx" data-act="${act}" data-eid="${esc(e.id)}" data-id="${id}" aria-label="${act === 'hrdel' ? 'Free' : 'Take off'} ${esc(it.name)}" title="${act === 'hrdel' ? 'Free it for soft reserves' : 'Take it off'}">\u00d7</button>` : ''}</span>`;
-    };
-    const you = inIt
-      ? `<div class="srmine"><span class="srlab">Yours ${mine.length}/${max}</span>${mine.map(id => chipOf(id, open ? 'srdel' : '')).join('')}${open && mine.length < max ? picker : ''}${!open && !mine.length ? '<span class="muted">You didn\'t reserve anything.</span>' : ''}</div>`
-      : `<p class="fineprint">${open ? 'Sign up as Coming, Late or Bench on the Sign-ups tab to reserve.' : 'Players in the raid or on the bench reserved until sign-ups closed.'}</p>`;
-    const hardRow = !hard.size && !G.officer ? '' : `<div class="srhard"><span class="srlab">Hard reserves</span>${[...hard].map(id => chipOf(id, G.officer ? 'hrdel' : '')).join('')}${!hard.size ? '<span class="muted">None</span>' : ''}${G.officer
-      ? `<select class="srpick" data-hrpick="${esc(e.id)}" aria-label="Hard-reserve an item"><option value="">Hard-reserve an item\u2026</option>${groups(loot.filter(l => !hard.has(l.id)))}</select>` : ''}</div>`;
-    return `<div class="srbox">
-      <div class="srhead"><b>Soft reserves</b><small>${max} per player · ${open ? `you can change them until ${esc(fmtDay(closes))} ${esc(fmtTime(closes))}, when sign-ups close` : `locked since ${esc(fmtDay(closes))} ${esc(fmtTime(closes))}`}</small></div>
-      ${you}${hardRow}
-      <p class="fineprint">When a reserved item drops, the players who reserved it roll for it in the game.${hard.size ? ' Hard reserves are the officers\' call: nobody can reserve them.' : ''}${G.officer ? ' Officers can take any reserve off with \u00d7.' : ''}</p>
-    </div>`;
-  }
-
-  // Readiness of the players signed up: BiS %, enchants and raid checklist (from their Raid Prep tab), and attendance
   function renderReady(e, lu) {
     const att = attendance();
     const cell = (p, label) => `<span class="rdc${p && p[1] && p[0] >= p[1] ? ' ok' : ''}" title="${label}">${fracTxt(p)}</span>`;
@@ -3538,11 +3712,32 @@
     evopen(b) { UI.ev = b.dataset.id; UI.edit = null; UI.gsel = null; history.replaceState(null, '', tabHash()); render(); showCalSide(); },
     evclose() { UI.ev = null; UI.gsel = null; history.replaceState(null, '', tabHash()); render(); },
     evview(b) { UI.evView = b.dataset.v; UI.gsel = null; render(); },
-    srdel(b) { const e = G.events.find(x => x.id === b.dataset.eid); if (e) saveReserve(e, myReserveRaw(e).filter(id => id !== Number(b.dataset.id))); },
-    srdrop(b) { dropReserve(b.dataset.sid, Number(b.dataset.id)); },
-    hrdel(b) {
+    lootview(b) { UI.lootView = b.dataset.v; render(); },
+    srscope(b) { UI.srScope = b.dataset.v; UI.srSlot = ''; render(); },
+    srslot(b) { UI.srSlot = b.dataset.v; render(); },
+    // a card in the reserve picker: reserve it, take it off, or (one reserve) swap
+    srtoggle(b) {
       const e = G.events.find(x => x.id === b.dataset.eid), id = Number(b.dataset.id);
-      if (e) saveHard(e, hrOf(e).filter(x => x !== id), `${esc((LOOT_BY_ID.get(id) || {}).n || 'The item')} is free for soft reserves`);
+      if (!e || !id) return;
+      const mine = myReserve(e), max = srOf(e), name = esc(dropName(id));
+      if (mine.includes(id)) saveReserve(e, mine.filter(x => x !== id), `${name} is off your reserves`);
+      else if (mine.length < max) saveReserve(e, [...mine, id], `Reserved ${name} (${mine.length + 1} of ${max})`);
+      else if (max === 1) saveReserve(e, [id], `Reserved ${name} instead`);
+      else toast(`You've used all ${max} reserves: take one off first.`);
+    },
+    srdel(b) {
+      const e = G.events.find(x => x.id === b.dataset.eid), id = Number(b.dataset.id);
+      if (e) saveReserve(e, myReserve(e).filter(x => x !== id), `${esc(dropName(id))} is off your reserves`);
+    },
+    srdrop(b) { dropReserve(b.dataset.sid, Number(b.dataset.id)); },
+    hrtoggle(b) {
+      const e = G.events.find(x => x.id === b.dataset.eid), id = Number(b.dataset.id);
+      if (!e || !G.officer) return;
+      const hr = hrOf(e), name = dropName(id);
+      if (hr.includes(id)) { saveHard(e, hr.filter(x => x !== id), `${esc(name)} is free for soft reserves`); return; }
+      const n = G.reserves.filter(r => r.eid === e.id && r.items.some(i => dropOf(i) === id)).length;
+      if (n && !confirm(`${n === 1 ? 'One player' : `${n} players`} reserved ${name}. Hard-reserving it takes ${n === 1 ? 'that reserve' : 'their reserves'} off. Go ahead?`)) return;
+      saveHard(e, [...hr, id], `${esc(name)} is hard-reserved`);
     },
     gpick(b) {
       const e = G.events.find(x => x.id === UI.ev), u = b.dataset.uid, s = UI.gsel;
@@ -3706,14 +3901,6 @@
       if (t.name === 'size') delete t.dataset.auto; // your own pick stays
       return;
     }
-    if (t.dataset.srpick || t.dataset.hrpick) {
-      const e = G.events.find(x => x.id === (t.dataset.srpick || t.dataset.hrpick)), id = Number(t.value);
-      if (!e || !id) return;
-      const name = (LOOT_BY_ID.get(id) || {}).n || 'The item';
-      if (t.dataset.srpick) saveReserve(e, [...myReserveRaw(e), id]);
-      else saveHard(e, [...hrOf(e), id], `${esc(name)} is hard-reserved`);
-      return;
-    }
     if (t.dataset.supick) {
       const sid = t.dataset.supick;
       if (G.officer) guildOp(async () => { await fb.fsM.setDoc(ref('guilds', G.gid, 'signups', sid), { pick: ['confirmed', 'bench', 'noshow'].includes(t.value) ? t.value : '' }, { merge: true }); discordSync([sid.split('_')[0]]); });
@@ -3756,6 +3943,7 @@
   app.addEventListener('input', e => {
     if (e.target.dataset.bind === 'notes') { C.notes = e.target.value; commit({ silent: true }); }
     if (e.target.dataset.ifind != null) { clearPick(e.target.form); drawFind(e.target.form, { typing: true }); }
+    if (e.target.dataset.srsearch != null) { UI.srq = e.target.value; srFilter(); }
     if (e.target.name === 'title' && e.target.form && e.target.form.dataset.form === 'event') evTitleChanged(e.target.form); // picking a suggestion
   });
   const calShift = d => { if (!app.querySelector('.calgrid')) return false; actions.calmove({ dataset: { d } }); return true; };
@@ -3779,6 +3967,7 @@
     if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) calShift(dx < 0 ? 1 : -1); // swipe left: next month
   }, { passive: true });
   app.addEventListener('keydown', e => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.dataset.act === 'srtoggle') { e.preventDefault(); actions.srtoggle(e.target); return; }
     if (e.key === 'Enter' && e.target.dataset.bind === 'charName') { e.preventDefault(); e.target.blur(); } // a name has no line breaks
     if (e.key === 'Enter' && e.target.dataset.ifind != null && !e.target.form.elements.wh.value) {
       // Enter takes the first match; the next Enter adds it
@@ -3796,6 +3985,7 @@
     const kind = f.dataset.form;
     if (!kind) return;
     e.preventDefault();
+    if (kind === 'srfind') return; // the loot search filters as you type
     const data = Object.fromEntries(new FormData(f).entries());
     if (kind === 'simset') { saveSimSet(f, data.json); return; }
     if (kind === 'event') {
@@ -4618,27 +4808,28 @@
     });
   }
   // Your soft reserves for an event: the items, or none (the document goes).
-  function saveReserve(e, items) {
+  function saveReserve(e, items, msg) {
     if (!G.approved || !G.me || !e) return;
     if (!suOpen(e)) { toast('Reserves for this event are locked: sign-ups are closed.'); render(); return; }
     const su = mySignup(e.id);
     if (!su || !SR_IN.includes(su.status)) { toast('Sign up as Coming, Late or Bench first.'); render(); return; }
-    const ok = new Set(lootOf(e).map(l => l.id)), hard = new Set(hrOf(e)), max = srOf(e);
-    const list = [...new Set(items.map(Number))].filter(id => ok.has(id) && !hard.has(id));
+    const ok = new Set(lootOf(e).map(d => d.id)), hard = new Set(hrOf(e)), max = srOf(e);
+    const list = [...new Set(items.map(Number).map(dropOf))].filter(id => ok.has(id) && !hard.has(id));
     if (list.length > max) { toast(`You have ${max} reserves already: take one off first.`); render(); return; }
     const r = ref('guilds', G.gid, 'reserves', `${e.id}_${uid()}`);
     guildOp(async () => {
       if (list.length) await fb.fsM.setDoc(r, { eid: e.id, uid: uid(), name: G.me.name, char: su.char, cls: su.cls, items: list, at: Date.now() });
       else await fb.fsM.deleteDoc(r);
+      if (msg) toast(msg);
     });
   }
   // Officers: take one item off someone's reserves (a mistake, say).
   function dropReserve(sid, id) {
     const r = G.reserves.find(x => `${x.eid}_${x.uid}` === sid);
-    if (!G.officer || !r || !r.items.includes(id)) return;
-    const name = (LOOT_BY_ID.get(id) || {}).n || (META.item[id] || {}).n || 'this item';
+    if (!G.officer || !r || !r.items.some(x => dropOf(x) === id)) return;
+    const name = dropName(id);
     if (!confirm(`Take ${r.char}'s reserve on ${name} off?`)) return;
-    const items = r.items.filter(x => x !== id), dref = ref('guilds', G.gid, 'reserves', sid);
+    const items = r.items.filter(x => dropOf(x) !== id), dref = ref('guilds', G.gid, 'reserves', sid);
     guildOp(async () => {
       if (items.length) await fb.fsM.setDoc(dref, { ...r, items, at: Date.now() });
       else await fb.fsM.deleteDoc(dref);
@@ -4648,15 +4839,15 @@
   // Officers: the hard reserves of an event. An item that becomes one comes off everyone's soft reserves.
   function saveHard(e, list, msg) {
     if (!G.officer || !e) return;
-    const ok = new Set(lootOf(e).map(l => l.id));
-    const hr = [...new Set(list.map(Number))].filter(id => ok.has(id)).slice(0, 50);
+    const ok = new Set(lootOf(e).map(d => d.id));
+    const hr = [...new Set(list.map(Number).map(dropOf))].filter(id => ok.has(id)).slice(0, 50);
     const { id: eid, ...data } = e;
     guildOp(async () => {
       await fb.fsM.setDoc(ref('guilds', G.gid, 'events', eid), { ...data, hr });
       const set = new Set(hr);
       let off = 0;
-      for (const r of G.reserves.filter(x => x.eid === eid && x.items.some(i => set.has(i)))) {
-        const items = r.items.filter(i => !set.has(i)), dref = ref('guilds', G.gid, 'reserves', `${r.eid}_${r.uid}`);
+      for (const r of G.reserves.filter(x => x.eid === eid && x.items.some(i => set.has(dropOf(i))))) {
+        const items = r.items.filter(i => !set.has(dropOf(i))), dref = ref('guilds', G.gid, 'reserves', `${r.eid}_${r.uid}`);
         off += r.items.length - items.length;
         if (items.length) await fb.fsM.setDoc(dref, { ...r, items, at: Date.now() });
         else await fb.fsM.deleteDoc(dref);
