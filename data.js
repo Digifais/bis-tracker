@@ -202,6 +202,33 @@ const SIM_CLASS = { warrior: 1, paladin: 2, hunter: 3, rogue: 4, priest: 5, sham
 const SIM_RACE = { dwarf: 2, gnome: 3, human: 4, nightelf: 5, orc: 6, tauren: 7, troll: 8, undead: 9, highorder: 10, windshaper: 11 };
 const SIM_SLOT = { head: [0], neck: [1], shoulder: [2], back: [3], chest: [4], wrist: [5], hands: [6], waist: [7], legs: [8], feet: [9],
   ring: [10, 11], trinket: [12, 13], mainhand: [14], twohand: [14], offhand: [15], ranged: [16] };
+// Each sim's name, and the name its spec's settings have in a WoWSims export (Player's spec in proto/api.proto)
+const SIM_SPEC = {
+  'warrior/dps': ['dpsWarrior', 'DPS Warrior'], 'warrior/protection': ['protectionWarrior', 'Protection Warrior'],
+  'paladin/holy': ['holyPaladin', 'Holy Paladin'], 'paladin/protection': ['protectionPaladin', 'Protection Paladin'],
+  'paladin/retribution': ['retributionPaladin', 'Retribution Paladin'], 'hunter/dps': ['hunter', 'Hunter'], 'rogue/dps': ['rogue', 'Rogue'],
+  'mage/dps': ['mage', 'Mage'], 'warlock/dps': ['warlock', 'Warlock'], 'priest/dps': ['dpsPriest', 'DPS Priest'], 'priest/healer': ['healerPriest', 'Healer Priest'],
+  'shaman/elemental': ['elementalShaman', 'Elemental Shaman'], 'shaman/enhancement': ['enhancementShaman', 'Enhancement Shaman'],
+  'shaman/restoration': ['restorationShaman', 'Restoration Shaman'], 'druid/balance': ['balanceDruid', 'Balance Druid'],
+  'druid/feralcat': ['feralCatDruid', 'Feral Cat Druid'], 'druid/feralbear': ['feralBearDruid', 'Feral Bear Druid'], 'druid/restoration': ['restorationDruid', 'Restoration Druid'],
+};
+// WoWSims pages that only plan gear: WoWSims doesn't simulate healing yet, so the Sim tab can't rank raid drops for these
+const SIM_PLANNER = new Set(['paladin/holy', 'priest/healer', 'shaman/restoration', 'druid/restoration']);
+// What each class can wear and wield, for the Sim tab's raid drop ranking, in WoWSims' numbers (proto/common.proto).
+// armor: the heaviest ArmorType (1 cloth, 2 leather, 3 mail, 4 plate). weapons: WeaponType (1 axe, 2 dagger, 3 fist,
+// 4 mace, 5 held in the off hand, 6 polearm, 7 shield, 8 staff, 9 sword); 'two:N' is the two-handed kind of an axe, mace
+// or sword. ranged: RangedWeaponType (1 bow, 2 crossbow, 3 gun, 4 thrown, 5 wand, 6 idol, 7 libram, 8 totem).
+const SIM_GEAR = {
+  warrior: { armor: 4, weapons: [1, 2, 3, 4, 6, 7, 8, 9, 'two:1', 'two:4', 'two:9'], ranged: [1, 2, 3, 4] },
+  paladin: { armor: 4, weapons: [1, 4, 5, 6, 7, 9, 'two:1', 'two:4', 'two:9'], ranged: [7] },
+  hunter: { armor: 3, weapons: [1, 2, 3, 6, 8, 9, 'two:1', 'two:9'], ranged: [1, 2, 3, 4] },
+  rogue: { armor: 2, weapons: [2, 3, 4, 9], ranged: [1, 2, 3, 4] },
+  priest: { armor: 1, weapons: [2, 4, 5, 8], ranged: [5] },
+  shaman: { armor: 3, weapons: [1, 2, 3, 4, 5, 7, 8, 'two:1', 'two:4'], ranged: [8] },
+  mage: { armor: 1, weapons: [2, 5, 8, 9], ranged: [5] },
+  warlock: { armor: 1, weapons: [2, 5, 8, 9], ranged: [5] },
+  druid: { armor: 2, weapons: [2, 3, 4, 5, 8, 'two:4'], ranged: [6] },
+};
 // WoWSims' enchant IDs for the enchants the guides recommend, from its database (assets/database/db.json:
 // enchants by itemId / spellId). Regenerate with tools/sim-enchants.py when the guides' enchants change.
 const SIM_ENCHANTS = { 'item:18173': 2487, 'item:18330': 2544, 'item:252487': 8492, 'spell:13746': 884, 'spell:13948': 931, 'spell:20014': 1888, 'spell:20028': 1893, 'spell:1219580': 7662, 'spell:1220624': 7665, 'spell:1248498': 8209, 'spell:1248607': 8211, 'spell:1248805': 8217, 'spell:1249057': 8218, 'spell:1328948': 8737 };

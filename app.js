@@ -283,6 +283,11 @@
     bnet: null,          // Battle.net sync: null or 'busy'
     bnetErr: '',         // why the last sync didn't work, shown under the button
     folds: new Set(),    // open <details data-fold> in the slot panel
+    simsetEdit: false,   // Sim tab: the form for new WoWSims settings is open
+    simsetErr: '',       // why the pasted WoWSims settings didn't do
+    rankSlot: 'all',     // Sim tab: the slot the raid drop ranking shows
+    rankAll: false,      // … and the drops that don't beat your gear too
+    batchType: 0,        // … the slot (WoWSims' item type) to copy for WoWSims' Batch tab
   };
   if (BNET_BACK && BNET_BACK.after === 'addchar') UI.addChar = true; // back from "Find my characters" in Settings
   if (BNET_BACK && BNET_BACK.token && BNET_BACK.after === 'delete') { UI.delAsk = true; UI.tab = 'settings'; } // signed in again to delete your data
@@ -1118,6 +1123,7 @@
     const frame = document.createElement('iframe');
     frame.className = 'simframe';
     frame.title = 'WoWSims Forever';
+    frame.allow = 'clipboard-write'; // WoWSims' Export → Copy, for the raid drop ranking's settings
     frame.src = url;
     if (SIM && SIM.frame) SIM.frame.remove(); // a new frame, so WoWSims reads the link again
     simHostEl().appendChild(frame);
@@ -1125,7 +1131,7 @@
     render();
   }
   function renderSim() {
-    if (!simPage(C)) return '<p class="hint">WoWSims has no sim for this spec.</p>';
+    if (!simPage(C)) return '<p class="hint">WoWSims has no sim for this spec, so there is no sim here and no raid drop ranking either.</p>';
     const mine = SIM && SIM.key === simKey(C) ? SIM : null;
     const changed = mine && ((mine.kind === 'gear' && mine.sig !== JSON.stringify(simSlots(C, false)))
       || (mine.kind === 'worn' && mine.sig !== JSON.stringify(wornSlots(C))));
@@ -1144,6 +1150,376 @@
         <button class="btn dark" data-act="simload" data-kind="goal">Load my BiS goal</button>
         ${mine ? `<a class="btn dark" href="${esc(mine.url)}" target="_blank" rel="noopener" title="The same sim on wowsims.com">Open full screen ↗</a>` : ''}
       </div>
+    </div>
+    ${renderRank()}`;
+  }
+
+  /* ---------- Sim tab: the raids' drops, ranked by WoWSims' engine ---------- */
+  // Every raid drop the character can use (loot.js, made by tools/build-loot.py) is simmed swapped into its gear, one at a
+  // time, by WoWSims' own engine (sim-engine.js). That runs in a sealed-off frame: sandbox="allow-scripts" without
+  // allow-same-origin, so the engine and the code it loads from wowsims.com can't reach BiSbound's storage or guild login,
+  // and the two only pass messages. The engine needs your WoWSims settings (talents, rotation, buffs, consumables, fight),
+  // exported from WoWSims once per character and spec. They stay in this browser, like the rankings.
+  const LOOT = typeof RAID_LOOT === 'object' && RAID_LOOT && Array.isArray(RAID_LOOT.items) ? RAID_LOOT : { raids: [], items: [] };
+  const LOOT_BY_ID = new Map(LOOT.items.map(e => [e.id, e]));
+  const SITE_V = (() => { try { return new URL(document.currentScript.src).searchParams.get('v') || ''; } catch { return ''; } })();
+  const RANK_IT = [[500, 'Quick (500 runs)'], [1000, 'Normal (1,000 runs)'], [3000, 'Precise (3,000 runs)']];
+  const RANK_BASES = { // [in the list, in a sentence]
+    worn: ['What I wear in the game', 'what you wear in the game'], gear: ['My ticked gear', 'your ticked gear'],
+    goal: ['My BiS goal', 'your BiS goal'], export: ['The gear in my WoWSims settings', 'the gear in your WoWSims settings'],
+  };
+  const SIM_SLOT_NAMES = ['Head', 'Neck', 'Shoulders', 'Back', 'Chest', 'Wrists', 'Hands', 'Waist', 'Legs', 'Feet', 'Ring 1', 'Ring 2', 'Trinket 1', 'Trinket 2', 'Main hand', 'Off hand', 'Ranged'];
+  const rankMetric = c => ({ healer: 'hps', tank: 'tps' }[(SPECS[specKey(c)] || {}).role] || 'dps');
+  const simSlotName = (c, n) => (n === 16 ? rangedName(c) : SIM_SLOT_NAMES[n] || 'Gear');
+  const slotGroup = (c, n) => (n === 10 || n === 11 ? 'Rings' : n === 12 || n === 13 ? 'Trinkets' : simSlotName(c, n));
+  const itemName = id => (META.item[id] || {}).n || (LOOT_BY_ID.get(id) || {}).n || `item ${id}`;
+  const simStore = {
+    get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+    set(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } },
+  };
+  const simSetKey = c => `${LS}.simset.${simKey(c)}`;
+  const rankKey = c => `${LS}.simrank.${simKey(c)}`;
+  const rankMem = new Map(); // rankings this browser couldn't store
+  function simSet(c) {
+    const s = simStore.get(simSetKey(c));
+    return s && typeof s === 'object' && typeof s.json === 'string' ? s : null;
+  }
+  const readRank = c => rankMem.get(simKey(c)) || simStore.get(rankKey(c));
+
+  // A pasted WoWSims export, checked: the right class and sim, a rotation the engine can run, and a fight.
+  function readSimSettings(c, text) {
+    const how = 'In WoWSims, click Export (top right), then JSON, then Copy, and paste that here.';
+    let s = null;
+    try { s = JSON.parse(String(text || '').trim()); } catch { /* not JSON */ }
+    const p = s && typeof s === 'object' ? s.player : null;
+    if (!p || typeof p !== 'object') return { error: `That isn't a WoWSims export. ${how}` };
+    const cls = CLASSES[c.cls].name;
+    if (p.class !== SIM_CLASS[c.cls] && p.class !== `Class${cls}`) return { error: `These settings are for another class, and ${c.name} is a ${cls}. Export them from the sim below.` };
+    const [field, sim] = SIM_SPEC[simPage(c)] || [];
+    const other = Object.values(SIM_SPEC).find(([f]) => f !== field && f in p);
+    if (other) return { error: `These settings come from WoWSims' ${other[1]} sim, and ${specLabel(c.cls, c.spec)} uses its ${sim} sim. Export them from the sim below.` };
+    const rot = p.rotation || {};
+    if (rot.type !== 'TypeAPL' || !Array.isArray(rot.priorityList) || !rot.priorityList.length) {
+      return { error: "The rotation in these settings is WoWSims' Auto or Simple one, which only wowsims.com itself can run. In the sim's Rotation tab, click a rotation under Saved Rotations (the type then shows APL), and export again." };
+    }
+    const enc = s.encounter;
+    if (!enc || !Array.isArray(enc.targets) || !enc.targets.length) return { error: `These settings have no fight in them. ${how}` };
+    return { s, sum: { steps: rot.priorityList.length, dur: Number(enc.duration) || 0 } };
+  }
+  function saveSimSet(f, text) {
+    const c = C, r = readSimSettings(c, text);
+    if (r.error) { UI.simsetErr = r.error; render(); return; }
+    const old = simSet(c) || {};
+    const rec = { json: JSON.stringify(r.s), at: Date.now(), sum: r.sum, it: old.it || 1000, raids: old.raids || null, base: old.base || (c.worn ? 'worn' : 'gear') };
+    if (!simStore.set(simSetKey(c), rec)) { UI.simsetErr = "This browser didn't let BiSbound save them (its storage is full or blocked)."; render(); return; }
+    UI.simsetErr = '';
+    UI.simsetEdit = false;
+    f.reset();
+    render();
+    toast(`WoWSims settings saved for ${esc(c.name)}`);
+  }
+
+  // The raid drops the character can use: its armor, weapons and ranged slot, and class-only items for its class.
+  // Physical specs skip cloth (cloaks aside): the raids' cloth is for casters and healers.
+  function rankCandidates(c, raids) {
+    const g = SIM_GEAR[c.cls], cls = SIM_CLASS[c.cls], sk = specKey(c);
+    if (!g) return [];
+    const physical = MELEE.has(sk) || ['warrior', 'rogue', 'hunter'].includes(c.cls) || sk === 'druid-feral-tank';
+    const every = !raids || LOOT.raids.every(r => raids.includes(r.key));
+    return LOOT.items.filter(e => {
+      if (!every && !raids.includes(e.r)) return false;
+      if (Array.isArray(e.c) && e.c.length && !e.c.includes(cls)) return false;
+      if (e.t >= 1 && e.t <= 10) return !e.a || (e.a <= g.armor && !(physical && e.a === 1 && e.t !== 4));
+      if (e.t === 11 || e.t === 12) return true;
+      if (e.t === 13) return g.weapons.includes(e.h === 4 && [1, 4, 9].includes(e.w) ? `two:${e.w}` : e.w);
+      if (e.t === 14) return g.ranged.includes(e.rw);
+      return false;
+    });
+  }
+  // The gear the drops are compared with, in WoWSims' 17 slots
+  function rankBase(c, base, rec) {
+    if (base === 'export') {
+      let items = [];
+      try { items = JSON.parse(rec.json).player.equipment.items || []; } catch { /* none */ }
+      return Array.from({ length: 17 }, (_, n) => {
+        const x = items[n], id = x && Number(x.id);
+        return id ? (Number(x.enchant) ? { id, enchant: Number(x.enchant) } : { id }) : null;
+      });
+    }
+    if (base === 'worn' && c.worn) return wornSlots(c);
+    return simSlots(c, base === 'goal');
+  }
+  const rankBaseKind = (c, rec) => (rec.base === 'worn' && !c.worn ? 'gear' : RANK_BASES[rec.base] ? rec.base : 'gear');
+
+  /* the engine's frame */
+  let RANK = null;   // the ranking that runs: { key, job, stage, done, total, … }, or { key, error } when it failed
+  let engine = null; // { frame, ready, loaded }
+  function engineReady() {
+    if (engine) return engine.ready;
+    const frame = document.createElement('iframe');
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.title = 'WoWSims engine';
+    frame.hidden = true;
+    frame.tabIndex = -1;
+    frame.setAttribute('aria-hidden', 'true');
+    const e = engine = { frame, loaded: null };
+    e.ready = (async () => {
+      const r = await fetch(`sim-engine.js${SITE_V ? `?v=${encodeURIComponent(SITE_V)}` : ''}`);
+      if (!r.ok) throw new Error(`Couldn't load BiSbound's sim engine (HTTP ${r.status}).`);
+      const src = (await r.text()).replace(/<\/script/gi, '<\\/script');
+      await new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error("BiSbound's sim engine didn't start. Reload the page and try again.")), 30000);
+        e.loaded = () => { clearTimeout(t); resolve(); };
+        frame.srcdoc = `<!doctype html><meta charset="utf-8"><title>BiSbound sim engine</title><script>${src}<\/script>`;
+        document.body.append(frame);
+      });
+    })();
+    e.ready.catch(() => stopEngine(e));
+    return e.ready;
+  }
+  // The frame goes, and the engine's workers with it; the next ranking starts it again (the browser has it cached).
+  function stopEngine(e = engine) {
+    if (!e) return;
+    e.frame.remove();
+    if (engine === e) engine = null;
+  }
+  addEventListener('message', ev => {
+    const e = engine, m = ev.data;
+    if (!e || ev.source !== e.frame.contentWindow || !m || typeof m !== 'object' || m.bb !== 'simengine') return;
+    if (m.op === 'loaded') { if (e.loaded) e.loaded(); return; }
+    if (!RANK || RANK.error || m.job !== RANK.job) return;
+    if (m.op === 'progress') {
+      RANK.stage = m.stage === 'sim' ? 'sim' : 'load';
+      for (const k of ['done', 'total', 'workers']) if (Number.isFinite(m[k]) && m[k] >= 0) RANK[k] = m[k];
+      if (RANK.stage === 'sim' && !RANK.t1) RANK.t1 = Date.now();
+      drawRankProgress();
+    } else if (m.op === 'result') {
+      rankDone(m);
+    } else if (m.op === 'error' && m.message !== 'cancelled') {
+      RANK = { key: RANK.key, error: String(m.message || 'The sim stopped.').slice(0, 400) };
+      render();
+    }
+  });
+
+  async function startRank() {
+    const c = C, rec = simSet(c);
+    if (!rec || (RANK && !RANK.error)) return;
+    const r = readSimSettings(c, rec.json);
+    if (r.error) { RANK = { key: simKey(c), error: r.error }; render(); return; }
+    const kind = rankBaseKind(c, rec), gear = rankBase(c, kind, rec);
+    const cands = rankCandidates(c, rec.raids);
+    if (!cands.length) return;
+    const metric = rankMetric(c), it = RANK_IT.some(([n]) => n === rec.it) ? rec.it : 1000;
+    const job = `${simKey(c)}#${Date.now()}`;
+    RANK = { key: simKey(c), store: rankKey(c), name: c.name, job, stage: 'load', done: 0, total: cands.length + 1, base: kind, sig: JSON.stringify(gear), setAt: rec.at, metric, it, n: cands.length };
+    render();
+    try {
+      await engineReady();
+    } catch (err) {
+      if (RANK && RANK.job === job) { RANK = { key: RANK.key, error: err.message }; render(); }
+      return;
+    }
+    if (!RANK || RANK.job !== job || !engine) return; // cancelled meanwhile
+    engine.frame.contentWindow.postMessage({
+      bb: 'bisbound', op: 'rank', job, settings: r.s, gear, candidates: cands.map(e => e.id), race: SIM_RACE[c.race] || 0,
+      metric, iterations: it, seed: 1 + Math.floor(Math.random() * 2147483646),
+    }, '*');
+  }
+  function cancelRank() {
+    if (RANK && !RANK.error) stopEngine();
+    RANK = null;
+    render();
+  }
+  function rankDone(m) {
+    const r = RANK, num = x => (x != null && Number.isFinite(Number(x)) ? Number(x) : null);
+    const ids = list => (Array.isArray(list) ? list : []).map(Number).filter(Boolean).slice(0, 100);
+    const rows = (Array.isArray(m.rows) ? m.rows : []).filter(x => x && LOOT_BY_ID.has(Number(x.id))).map(x => (x.error
+      ? { id: Number(x.id), slot: num(x.slot), error: String(x.error).slice(0, 200) }
+      : { id: Number(x.id), slot: num(x.slot), note: x.note === 'nooh' ? 'nooh' : '', d: num(x.delta), e: num(x.err) }));
+    const res = {
+      at: Date.now(), base: r.base, sig: r.sig, setAt: r.setAt, metric: r.metric, it: num(m.iterations) || r.it,
+      v: num(m.baseline && m.baseline.v), n: r.n, rows, missing: ids(m.missing), unknown: ids(m.unknownWorn),
+    };
+    if (simStore.set(r.store, res)) rankMem.delete(r.key); else rankMem.set(r.key, res);
+    RANK = null;
+    render();
+    toast(`Ranked ${plural(rows.length, 'raid drop')} for ${esc(r.name)}`);
+  }
+  function rankProgressText(r) {
+    if (r.stage !== 'sim') return "Starting WoWSims' engine…";
+    const left = r.total - r.done;
+    let eta = '';
+    if (r.t1 && r.done >= 2 && left > 0) {
+      const s = ((Date.now() - r.t1) / r.done) * left / 1000;
+      eta = s < 60 ? ' · under a minute left' : ` · about ${Math.round(s / 60)} min left`;
+    }
+    return `Simmed ${r.done} of ${r.total}${r.workers ? ` on ${plural(r.workers, 'thread')}` : ''}${eta}`;
+  }
+  function drawRankProgress() {
+    const el = app.querySelector('.rankprog');
+    if (!el || !RANK || RANK.error) return;
+    const pct = RANK.total ? Math.round((100 * RANK.done) / RANK.total) : 0;
+    el.querySelector('.rankbar').setAttribute('aria-valuenow', pct);
+    el.querySelector('.rankbar i').style.width = `${pct}%`;
+    el.querySelector('.rankprog-text').textContent = rankProgressText(RANK);
+  }
+  // The fallback: one slot's drops at a time for WoWSims' own Batch tab, which sims every combination across slots
+  // (all the drops at once would be billions), via its Import From Bags.
+  const BATCH_TYPES = { 1: 'Head', 2: 'Neck', 3: 'Shoulders', 4: 'Back', 5: 'Chest', 6: 'Wrists', 7: 'Hands', 8: 'Waist', 9: 'Legs', 10: 'Feet', 11: 'Rings', 12: 'Trinkets', 13: 'Weapons' };
+  const batchName = (c, t) => (t === 14 ? rangedName(c) : BATCH_TYPES[t] || 'Gear');
+  function batchLine(c, rec) {
+    const cands = rankCandidates(c, rec.raids), types = [...new Set(cands.map(e => e.t))].sort((a, b) => a - b);
+    if (!types.length) return '';
+    const sel = types.includes(UI.batchType) ? UI.batchType : types[0];
+    return `<p class="hint batchline">Or rank one slot in WoWSims' own Batch tab below:
+      <select data-rank="batch" aria-label="Slot to copy">${types.map(t => `<option value="${t}"${t === sel ? ' selected' : ''}>${esc(batchName(c, t))} (${cands.filter(e => e.t === t).length})</option>`).join('')}</select>
+      <button class="btn dark sm" data-act="rankcopy">Copy</button></p>`;
+  }
+  function copyBatch() {
+    const rec = simSet(C), all = rankCandidates(C, rec ? rec.raids : null);
+    const types = [...new Set(all.map(e => e.t))].sort((a, b) => a - b), t = types.includes(UI.batchType) ? UI.batchType : types[0];
+    const cands = all.filter(e => e.t === t);
+    if (!cands.length) return;
+    const text = JSON.stringify({ items: cands.map(e => ({ id: e.id })) });
+    const done = () => toast(`Copied ${plural(cands.length, 'drop')} for ${esc(batchName(C, t))}. In the sim below, open the Batch tab, click Import From Bags, paste and click Import, then Simulate Batch.`, null, 10000);
+    const fallback = () => {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
+      document.body.append(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      if (ok) done(); else toast("Couldn't copy: this browser blocked it.");
+    };
+    if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, fallback); else fallback();
+  }
+  function rankOpt(t) {
+    const rec = simSet(C);
+    if (!rec) return;
+    if (t.dataset.rank === 'base' && RANK_BASES[t.value]) rec.base = t.value;
+    if (t.dataset.rank === 'it') rec.it = Number(t.value) || 1000;
+    if (t.dataset.rank === 'batch') { UI.batchType = Number(t.value) || 0; return; }
+    simStore.set(simSetKey(C), rec);
+    render();
+  }
+
+  /* the panel */
+  function renderRank() {
+    const c = C;
+    if (!LOOT.items.length || !SIM_GEAR[c.cls]) return '';
+    if (SIM_PLANNER.has(simPage(c))) {
+      return `<section class="simrank" aria-labelledby="simrank-h">
+        <h2 id="simrank-h">Raid drops, ranked by your sim</h2>
+        <p class="hint">WoWSims only plans gear for ${esc(specLabel(c.cls, c.spec))} ${esc(CLASSES[c.cls].name)}s: it doesn't simulate healing yet, so BiSbound can't rank raid drops for you. It can for every DPS and tank spec.</p>
+      </section>`;
+    }
+    const key = simKey(c), rec = simSet(c), M = rankMetric(c).toUpperCase();
+    const mine = RANK && RANK.key === key ? RANK : null;
+    const raids = LOOT.raids.map(r => esc(r.name)).join(', ').replace(/, ([^,]*)$/, ' and $1');
+    let body;
+    if (!rec || UI.simsetEdit) body = rankSetup(c, rec);
+    else {
+      body = rankControls(c, rec, mine)
+        + (mine && !mine.error ? rankProgress(mine) : '')
+        + (mine && mine.error ? `<p class="warn">${esc(mine.error)}</p>` : '')
+        + batchLine(c, rec)
+        + rankResults(c, rec);
+    }
+    return `<section class="simrank" aria-labelledby="simrank-h">
+      <h2 id="simrank-h">Raid drops, ranked by your sim</h2>
+      <p class="hint">Sims your gear with each drop from ${raids} that you can use swapped in, one at a time, and ranks them by ${M} gained. It's WoWSims' own engine, run in this browser, so you don't have to wait for the guides.</p>
+      ${body}
+    </section>`;
+  }
+  function rankSetup(c, rec) {
+    const sim = (SIM_SPEC[simPage(c)] || [])[1] || 'WoWSims';
+    return `<form class="simset" data-form="simset" data-keep="simset">
+      <p><b>${rec ? 'New settings' : 'Once per character'}:</b> the sim needs ${esc(c.name)}'s WoWSims settings.</p>
+      <ol class="simsteps">
+        <li>In the ${esc(sim)} sim below, set your talents, buffs, consumables and fight. In its <b>Rotation</b> tab, click a rotation under <b>Saved Rotations</b>: the type at the top then shows <b>APL</b>.</li>
+        <li>Click <b>Export</b> (top right in WoWSims), then <b>JSON</b>, then <b>Copy</b>.</li>
+        <li>Paste it here and save. It stays in this browser, for ${esc(c.name)}'s ${esc(specLabel(c.cls, c.spec))} spec only.</li>
+      </ol>
+      <textarea name="json" rows="3" spellcheck="false" autocomplete="off" aria-label="WoWSims settings, exported as JSON" placeholder="Paste WoWSims' JSON export here"></textarea>
+      ${UI.simsetErr ? `<p class="warn">${esc(UI.simsetErr)}</p>` : ''}
+      <div class="row"><button class="btn" type="submit">Save settings</button>${rec ? '<button class="btn dark" type="button" data-act="simsetcancel">Cancel</button>' : ''}</div>
+    </form>`;
+  }
+  function rankControls(c, rec, mine) {
+    const sum = rec.sum || {}, sim = (SIM_SPEC[simPage(c)] || [])[1] || 'WoWSims';
+    const base = rankBaseKind(c, rec), on = rec.raids || LOOT.raids.map(r => r.key);
+    const n = rankCandidates(c, rec.raids).length;
+    const running = !!(mine && !mine.error);
+    const other = RANK && !RANK.error && !mine ? RANK : null;
+    const dis = running ? ' disabled' : '';
+    return `<p class="simset-sum">Your WoWSims settings: ${esc(sim)}, a ${sum.steps || 0}-step APL rotation${sum.dur ? `, ${sum.dur} s fight` : ''}, saved ${ago(rec.at)}.
+        <button class="linkbtn" data-act="simsetedit"${dis}>Replace</button> · <button class="linkbtn" data-act="simsetforget"${dis}>Forget</button></p>
+      <div class="rankopts">
+        <label>Compare with <select data-rank="base"${dis}>${Object.entries(RANK_BASES).filter(([k]) => k !== 'worn' || c.worn)
+          .map(([k, [label]]) => `<option value="${k}"${k === base ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select></label>
+        <label>Precision <select data-rank="it"${dis}>${RANK_IT.map(([v, label]) => `<option value="${v}"${v === (rec.it || 1000) ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
+        <span class="rankraids">${LOOT.raids.map(r => `<button class="toggle" data-act="rankraid" data-raid="${esc(r.key)}" aria-pressed="${on.includes(r.key)}"${dis}><span class="check ${on.includes(r.key) ? 'on' : ''}">✓</span> ${esc(r.name)}</button>`).join('')}</span>
+      </div>
+      ${running ? '' : `<div class="rankopts">
+        <button class="btn" data-act="rankrun"${other || !n ? ' disabled' : ''}>Rank ${plural(n, 'raid drop')}</button>
+        ${other ? `<span class="hint">Busy with ${esc(other.name)}'s ranking.</span>` : ''}
+      </div>`}`;
+  }
+  function rankProgress(r) {
+    const pct = r.total ? Math.round((100 * r.done) / r.total) : 0;
+    return `<div class="rankprog" role="status">
+        <div class="rankbar" role="progressbar" aria-label="Ranking" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></div>
+        <span class="rankprog-text">${esc(rankProgressText(r))}</span>
+        <button class="btn dark sm" data-act="rankstop">Cancel</button>
+      </div>
+      <p class="hint">Keep this tab open and in front: browsers slow down tabs in the background.</p>`;
+  }
+  function rankResults(c, rec) {
+    const res = readRank(c);
+    if (!res || !Array.isArray(res.rows)) return '';
+    const M = String(res.metric || 'dps').toUpperCase();
+    const fmt = x => (Math.abs(x) >= 100 ? Math.round(x).toLocaleString('en') : x.toFixed(1));
+    const signed = x => `${x >= 0 ? '+' : '−'}${fmt(Math.abs(x))}`;
+    const changed = JSON.stringify(rankBase(c, res.base, rec)) !== res.sig;
+    const stale = res.setAt && rec.at > res.setAt;
+    const rows = res.rows.filter(r => LOOT_BY_ID.has(r.id));
+    const ok = rows.filter(r => r.d != null).sort((a, b) => b.d - a.d);
+    const bad = rows.filter(r => r.d == null);
+    const first = new Map();
+    for (const r of ok) { const g = slotGroup(c, r.slot); if (!first.has(g) || r.slot < first.get(g)) first.set(g, r.slot); }
+    const groups = [...first.keys()].sort((a, b) => first.get(a) - first.get(b));
+    const sel = groups.includes(UI.rankSlot) ? UI.rankSlot : 'all';
+    const inSel = ok.filter(r => sel === 'all' || slotGroup(c, r.slot) === sel);
+    const ups = inSel.filter(r => r.d > 0);
+    const shown = UI.rankAll ? inSel : ups;
+    const baseGear = rankBase(c, res.base, rec);
+    const bare = res.base === 'export' ? 0 : baseGear.slice(0, 15).filter(x => !x).length; // the off hand and ranged slot may stay empty
+    const row = r => {
+      const e = LOOT_BY_ID.get(r.id), raid = (LOOT.raids.find(x => x.key === e.r) || {}).name || 'Raid';
+      const q = Number.isInteger(e.q) ? e.q : 4, m2 = r.e != null ? 2 * r.e : 0;
+      const old = r.slot != null && baseGear[r.slot] ? itemName(baseGear[r.slot].id) : '';
+      const cls = r.d > m2 ? 'up' : r.d >= -m2 ? 'same' : 'down';
+      return `<div class="irow rrow">
+        <span class="slot q${q}"><img src="${ICON(e.i)}" alt="" loading="lazy"></span>
+        <div class="rtext">
+          <div class="ititle"><a class="iname q${q}" href="${WOWHEAD}/item=${e.id}" target="_blank" rel="noopener">${esc(e.n)}</a></div>
+          <div class="isrc"><span class="chip">${esc(simSlotName(c, r.slot))}</span><span>${esc(raid)} · ${esc(e.b || '')}</span>${e.tn ? `<span>token: ${esc(e.tn)}</span>` : ''}${old ? `<span>in place of ${esc(old)}</span>` : ''}${r.note === 'nooh' ? '<span class="warn">with nothing in your off hand</span>' : ''}</div>
+        </div>
+        <div class="rgain ${cls}"><b>${signed(r.d)}</b><small>${M}${res.v ? ` · ${r.d >= 0 ? '+' : '−'}${Math.abs((100 * r.d) / res.v).toFixed(1)}%` : ''}${r.e != null ? ` · ±${fmt(m2)}` : ''}</small></div>
+      </div>`;
+    };
+    const names = list => list.slice(0, 6).map(id => esc(itemName(id))).join(', ') + (list.length > 6 ? ` and ${list.length - 6} more` : '');
+    return `<div class="rankres">
+      <p class="rank-sum">Against ${esc(RANK_BASES[res.base] ? RANK_BASES[res.base][1] : 'your gear')}: <b>${res.v ? fmt(res.v) : '?'} ${M}</b>. ${plural(rows.length, 'drop')} simmed ${ago(res.at)}, ${Number(res.it || 0).toLocaleString('en')} runs each; ± is the 95% margin.${changed ? ' <b class="warn">Your gear changed since: rank again.</b>' : ''}${stale ? ' <b class="warn">Your WoWSims settings changed since: rank again.</b>' : ''}</p>
+      ${bare >= 3 ? `<p class="warn">${plural(bare, 'slot')} of ${esc(RANK_BASES[res.base] ? RANK_BASES[res.base][1] : 'your gear')} ${bare === 1 ? 'is' : 'are'} empty, so any drop for ${bare === 1 ? 'it' : 'them'} looks like a big gain. Tick your gear on the Character tab, or compare with the gear in your WoWSims settings.</p>` : ''}
+      ${groups.length > 1 ? `<nav class="subtabs rankslots" aria-label="Slot">${['all', ...groups].map(g => `<button class="subtab${g === sel ? ' active' : ''}" data-act="rankslot" data-slot="${esc(g)}" aria-pressed="${g === sel}">${g === 'all' ? 'All slots' : esc(g)}</button>`).join('')}</nav>` : ''}
+      ${shown.length ? `<div class="ranklist">${shown.map(row).join('')}</div>` : `<p class="hint">None of ${sel === 'all' ? 'these drops' : `the ${esc(sel.toLowerCase())}`} beat ${esc(RANK_BASES[res.base] ? RANK_BASES[res.base][1] : 'your gear')}.</p>`}
+      ${inSel.length > ups.length ? `<button class="toggle" data-act="rankall" aria-pressed="${!!UI.rankAll}"><span class="check ${UI.rankAll ? 'on' : ''}">✓</span> Also show the ${inSel.length - ups.length} that don't beat it</button>` : ''}
+      ${bad.length ? `<p class="hint">${plural(bad.length, 'drop')} couldn't be simmed: ${names(bad.map(r => r.id))} (${esc(bad[0].error)}).</p>` : ''}
+      ${res.missing && res.missing.length ? `<p class="hint">Not in WoWSims' database yet, so not ranked: ${names(res.missing)}.</p>` : ''}
+      ${res.unknown && res.unknown.length ? `<p class="hint">WoWSims doesn't know ${names(res.unknown)} from your gear yet, so ${res.unknown.length === 1 ? 'that slot was' : 'those slots were'} simmed empty.</p>` : ''}
     </div>`;
   }
 
@@ -1386,7 +1762,11 @@
     wipeLocal('Your account and all your data are deleted.');
   }
   function wipeLocal(note) {
-    try { localStorage.removeItem(LS); sessionStorage.setItem('bisNote', note); } catch { /* blocked */ }
+    try {
+      localStorage.removeItem(LS);
+      for (const k of Object.keys(localStorage)) if (k.startsWith(`${LS}.sim`)) localStorage.removeItem(k); // WoWSims settings and rankings
+      sessionStorage.setItem('bisNote', note);
+    } catch { /* blocked */ }
     wiping = true;
     location.replace(location.pathname + location.search);
   }
@@ -2637,6 +3017,7 @@
     L.active = id; persist(); syncCur();
     UI.slot = 'head';
     UI.bnetErr = '';
+    UI.simsetEdit = false; UI.simsetErr = ''; UI.rankSlot = 'all';
     render();
   }
   function deleteChar(id) {
@@ -2722,6 +3103,30 @@
       toast(C.wish[it.id] ? `★ <b class="q${quality(it)}">${esc(it.name)}</b> is on your wishlist${G.approved ? ': your guild sees it' : ''}` : `Removed from your wishlist`);
     },
     simload(b) { loadSim(['goal', 'worn'].includes(b.dataset.kind) ? b.dataset.kind : 'gear'); },
+    rankrun() { startRank(); },
+    rankstop() { cancelRank(); },
+    rankcopy() { copyBatch(); },
+    rankslot(b) { UI.rankSlot = b.dataset.slot || 'all'; render(); },
+    rankall() { UI.rankAll = !UI.rankAll; render(); },
+    rankraid(b) {
+      const rec = simSet(C);
+      if (!rec || (RANK && !RANK.error && RANK.key === simKey(C))) return;
+      const all = LOOT.raids.map(r => r.key), on = rec.raids || all, k = b.dataset.raid;
+      const next = all.filter(x => (x === k ? !on.includes(x) : on.includes(x)));
+      rec.raids = next.length === all.length ? null : next;
+      simStore.set(simSetKey(C), rec);
+      render();
+    },
+    simsetedit() { UI.simsetEdit = true; UI.simsetErr = ''; render(); },
+    simsetcancel() { UI.simsetEdit = false; UI.simsetErr = ''; render(); },
+    simsetforget() {
+      if (!confirm(`Forget ${C.name}'s WoWSims settings and raid drop ranking in this browser?`)) return;
+      simStore.set(simSetKey(C), null);
+      simStore.set(rankKey(C), null);
+      rankMem.delete(simKey(C));
+      UI.simsetEdit = false;
+      render();
+    },
     ipick(b) {
       const f = b.closest('form');
       if (!f || b.getAttribute('aria-disabled') === 'true') return;
@@ -3030,6 +3435,7 @@
   app.addEventListener('change', e => {
     const t = e.target;
     if (t.dataset.nc) { updateNewCharForm(t.form, t.dataset.nc); return; }
+    if (t.dataset.rank) { rankOpt(t); return; }
     if (t.form && t.form.dataset.form === 'event') {
       if (t.name === 'type') evTypeChanged(t.form);
       if (t.name === 'title') evTitleChanged(t.form);
@@ -3119,6 +3525,7 @@
     if (!kind) return;
     e.preventDefault();
     const data = Object.fromEntries(new FormData(f).entries());
+    if (kind === 'simset') { saveSimSet(f, data.json); return; }
     if (kind === 'event') {
       if (!G.officer || !UI.edit) return;
       const title = String(data.title || '').trim().slice(0, 60);

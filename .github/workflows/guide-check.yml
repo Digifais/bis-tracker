@@ -1,4 +1,5 @@
-# Once a day: download the Wowhead WoW: Forever BiS guides, rebuild gear.js and meta.js, and when the gear lists changed,
+# Once a day: download the Wowhead WoW: Forever BiS guides, rebuild gear.js and meta.js, and the raids' loot list (loot.js,
+# from softres.it and WoWSims) that the Sim tab ranks. When the gear lists or the loot changed,
 # open a pull request that says what changed and merge it straight away, which publishes the new lists (the pull request
 # stays as the record). When a guide couldn't be read, nothing changes and the run fails instead.
 # Needs, once: Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and approve pull requests".
@@ -40,6 +41,14 @@ jobs:
           rm -rf .cache/guides
           python3 -I tools/build-gear.py .cache 2>&1 | tee "$RUNNER_TEMP/build.log"
 
+      # The raids' loot for the Sim tab. When softres.it or WoWSims can't be read, the loot list stays as it is.
+      - name: Rebuild the raids' loot list
+        run: |
+          python3 -I tools/build-loot.py .cache || {
+            git checkout -- loot.js
+            echo "::warning::Couldn't rebuild the raids' loot list (softres.it or WoWSims): it stays as it is."
+          }
+
       - name: Save the Wowhead tooltips
         if: always() && hashFiles('.cache/tt/**') != ''
         uses: actions/cache/save@v4
@@ -54,19 +63,23 @@ jobs:
           python3 -I tools/guide-report.py "$RUNNER_TEMP/old-gear.js" "$RUNNER_TEMP/old-meta.js" gear.js meta.js \
             "$RUNNER_TEMP/report.md" "$RUNNER_TEMP/build.log" >> "$GITHUB_OUTPUT"
           code=$?
+          if [ $code = 0 ] && ! git diff --quiet -- loot.js; then
+            printf '\nThe raids'"'"' loot changed (softres.it or WoWSims): the Sim tab ranks the new list.\n' >> "$RUNNER_TEMP/report.md"
+            echo loot=true >> "$GITHUB_OUTPUT"
+          fi
           cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
           exit $code
 
       - name: Open or update the pull request
-        if: steps.report.outputs.changed == 'true'
+        if: steps.report.outputs.changed == 'true' || steps.report.outputs.loot == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: guide-update
-          TITLE: 'Wowhead guides changed: update the gear lists'
+          TITLE: "${{ steps.report.outputs.changed == 'true' && 'Wowhead guides changed: update the gear lists' || 'Raid loot changed: update the loot list' }}"
         run: |
           pr=$(gh pr list --head "$BRANCH" --state all --json number,state --jq '.[0] // empty | "\(.number) \(.state)"')
           # The same lists as the last pull request (still open, or closed without merging): nothing new to say.
-          if [ -n "$pr" ] && git fetch -q origin "$BRANCH" && git diff --quiet FETCH_HEAD -- gear.js meta.js; then
+          if [ -n "$pr" ] && git fetch -q origin "$BRANCH" && git diff --quiet FETCH_HEAD -- gear.js meta.js loot.js; then
             echo "Same lists as pull request #${pr% *} (${pr#* }): nothing new."
             exit 0
           fi
@@ -76,8 +89,8 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898828+github-actions[bot]@users.noreply.github.com'
           git checkout -q -B "$BRANCH"
-          git add gear.js meta.js index.html privacy.html
-          git commit -q -m "Gear lists: update from the Wowhead guides"
+          git add gear.js meta.js loot.js index.html privacy.html
+          git commit -q -m "$TITLE"
           git push -q -f origin "$BRANCH"
           if [ "${pr#* }" = OPEN ]; then
             gh pr edit "$BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/report.md"
