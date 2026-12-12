@@ -2930,7 +2930,17 @@
 
   /* ================= render ================= */
   const app = document.getElementById('app');
-  function render() { renderApp(); syncSim(); }
+  function render() { renderApp(); syncSim(); scheduleRedraw(); }
+  // Events start, close their sign-ups and end without any data changing: the page redraws itself then, so Coming up,
+  // the calendar and the sign-up buttons move on without a click. A computer that slept catches up when the tab shows.
+  let redrawAt = 0, redrawTimer = 0;
+  function scheduleRedraw() {
+    const now = Date.now();
+    redrawAt = G.events.reduce((next, e) => Math.min(next, ...[e.start, closesAt(e), evEnd(e)].filter(t => t > now)), Infinity);
+    clearTimeout(redrawTimer);
+    if (redrawAt === Infinity) { redrawAt = 0; return; }
+    redrawTimer = setTimeout(render, Math.min(redrawAt - now + 1000, 6 * 36e5)); // a second after, so the time has passed
+  }
   function renderApp() {
     syncCur();
     const active = document.activeElement;
@@ -4519,7 +4529,7 @@
       document.body.appendChild(bar);
     }
   }
-  document.addEventListener('visibilitychange', () => { checkVersion(true); });
+  document.addEventListener('visibilitychange', () => { checkVersion(true); if (!document.hidden && redrawAt && Date.now() >= redrawAt) render(); });
   setInterval(() => checkVersion(document.hidden), 15 * 60e3);
 
   try { localStorage.removeItem(LS_OLD_SYNC); } catch { /* ignore */ }
