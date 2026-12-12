@@ -16,7 +16,11 @@
  * repeats until a whole round of Batches keeps the set. An item with random suffixes ("of the Owl") goes in once per
  * suffix. As on wowsims.com, a Batch's seed comes from its gear sets, so the same settings and items give the same set.
  * Your gear and the set are then simmed as WoWSims' Simulate button sims them: its default precision (Target ±0.1 %)
- * and one seed from your settings. With that seed as WoWSims' fixed RNG seed, Simulate there shows the same numbers.
+ * and one seed from your settings, in rounds on every worker as wowsims.com runs it. With that seed as WoWSims' fixed
+ * RNG seed, Simulate there shows the same numbers.
+ * Speed: the blocks run on every worker but one, which holds WoWSims' sessions and decides each round the moment its
+ * blocks are in, so the workers run few blocks ahead that a decision then throws away. Iteration i of a run is seeded
+ * seed + i whatever block it is in, so how the blocks are spread changes nothing in the result.
  */
 (() => {
   'use strict';
@@ -40,8 +44,11 @@
   const STOPPED = 'The WoWSims engine stopped. Reload the page to try again.';
 
   const post = m => parent.postMessage(Object.assign({ bb: 'simengine' }, m), '*');
-  let db = null, workers = [], booting = null, seq = 0;
+  // workers: the ones that run blocks of iterations; session: one more, for WoWSims' sessions and round decisions, so a
+  // round is decided the moment its blocks are in instead of after a block that worker is running
+  let db = null, workers = [], session = null, booting = null, seq = 0;
   const queue = [], cancelled = new Set();
+  const SESSION = 'session';
 
   addEventListener('message', e => {
     const m = e.data;
@@ -63,11 +70,15 @@
       db = data;
       const module = await WebAssembly.compile(bytes);
       readSchema(bytes);
-      // a core left for the page; each worker holds its own copy of the engine, so fewer on a small phone
-      const n = Math.max(1, Math.min(navigator.deviceMemory && navigator.deviceMemory <= 4 ? 2 : 6, (navigator.hardwareConcurrency || 2) - 1));
-      const started = await Promise.allSettled(Array.from({ length: n }, () => startWorker(module)));
-      workers = started.filter(s => s.status === 'fulfilled').map(s => s.value);
-      if (!workers.length) throw started[0].reason;
+      // a core left for the page; each worker holds its own copy of the engine (about 75 MB), so fewer on a small phone.
+      // The session worker mostly waits, so it takes no core of its own.
+      const n = Math.max(1, Math.min(navigator.deviceMemory && navigator.deviceMemory <= 4 ? 2 : 10, (navigator.hardwareConcurrency || 2) - 1));
+      const started = await Promise.allSettled(Array.from({ length: n + 1 }, () => startWorker(module)));
+      const ok = started.filter(s => s.status === 'fulfilled').map(s => s.value);
+      if (!ok.length) throw started[0].reason;
+      // without a worker to spare, worker 0 holds the sessions too, between its blocks
+      session = ok.length > 1 ? ok.pop() : ok[0];
+      workers = ok;
     })().catch(err => {
       booting = null;
       throw err;
@@ -141,29 +152,32 @@
       };
     });
   }
-  // msg: the worker's function, as raidSimJson (JSON in and out) or raidSim (protobuf bytes in and out). `at` sends it to
-  // one worker, ahead of the shared queue: a Batch's ranking session lives in the worker that opened it. `tag` marks a
-  // Batch's blocks, so the ones a lane no longer needs can be taken out of the queue.
+  // msg: the worker's function, as raidSimJson (JSON in and out) or raidSim (protobuf bytes in and out). `at` SESSION
+  // sends it to the session worker, ahead of anything else there: a session (a Batch's ranking, a Simulate's combined
+  // result) lives in the worker that opened it. `tag` marks a run's blocks, so the ones a lane no longer needs can be
+  // taken out of the queue.
   function call(msg, data, job, at, tag) {
     return new Promise((resolve, reject) => {
       const q = { msg, data, job, tag, resolve, reject };
-      if (at == null) queue.push(q);
-      else if (!workers[at] || workers[at].dead) return reject(new Error(STOPPED));
-      else workers[at].own.push(q);
+      if (at !== SESSION) queue.push(q);
+      else if (!session || session.dead) return reject(new Error(STOPPED));
+      else session.own.push(q);
       pump();
     });
   }
   function pump() {
-    for (const wk of workers) {
+    const all = workers.includes(session) ? workers : [...workers, session].filter(Boolean);
+    for (const wk of all) {
       if (wk.dead) while (wk.own.length) wk.own.shift().reject(new Error(STOPPED));
     }
     if (!workers.some(wk => !wk.dead)) {
       while (queue.length) queue.shift().reject(new Error(STOPPED));
       return;
     }
-    for (const wk of workers) {
+    for (const wk of all) {
       if (wk.dead || wk.job) continue;
-      const q = wk.own.shift() || queue.shift();
+      // the session worker takes only its own calls, unless it is worker 0 too
+      const q = wk.own.shift() || (workers.includes(wk) ? queue.shift() : null);
       if (!q) continue;
       const id = 'bisbound-' + ++seq;
       wk.job = { id, resolve: q.resolve, reject: q.reject };
@@ -171,7 +185,7 @@
     }
   }
   function unqueue(test, why) {
-    for (const list of [queue, ...workers.map(wk => wk.own)]) {
+    for (const list of [queue, ...new Set([...workers, session].filter(Boolean).map(wk => wk.own))]) {
       for (let i = list.length - 1; i >= 0; i--) {
         if (!test(list[i])) continue;
         list[i].reject(new Error(why));
@@ -429,7 +443,8 @@
   function one(w, f, v) {
     if (f.type === 11) return nested(w, f.number, s => put(s, f.typeName, v));
     if (f.type === 9 || f.type === 12) {
-      const u = f.type === 9 ? utf8.encode(String(v)) : Uint8Array.from(atob(v), c => c.charCodeAt(0));
+      // bytes as base64 (WoWSims' JSON), or as dec gives them
+      const u = f.type === 9 ? utf8.encode(String(v)) : v instanceof Uint8Array ? v : Uint8Array.from(atob(v), c => c.charCodeAt(0));
       w.varint(f.number * 8 + 2);
       w.varint(u.length);
       w.raw(u);
@@ -621,102 +636,44 @@
     return Object.assign({}, player, { consumables: Object.assign({}, c, { mhImbueId: stoneFor(c.mhImbueId, gear[14]), ohImbueId: stoneFor(c.ohImbueId, gear[15]) }) });
   }
 
-  /* ---------- WoWSims' Batch ---------- */
-  // The baseline and each candidate are the lanes of one run, ranked by WoWSims' Batch in a session in worker 0: each
-  // round, every lane still in runs its block of 100 iterations at the same seeds, and the session reads their values and
-  // says which lanes leave and when it's done (runConcurrentBulkSim in ui/sim/wasm/bulk_sim/index.ts, on runLanes in
-  // ui/sim/wasm/round_runner.ts). The blocks run on every worker, a few rounds ahead of the session, and only the decided
-  // rounds count, so the ranking is the one Go's own Batch makes. gears: the baseline, then the candidates, as 17 slots.
-  async function batch(job, s, player, gears, kind, onRound) {
-    const specs = gears.map(equipment), json = specs.map(g => JSON.stringify(g));
-    // wowsims.com's seed for a Batch of gear sets it's given: its content, hashed (sim.ts, runBulkSim)
-    const seed = seedOf(hashString(hashString(json[0]) + hashString('{}') + hashString(json.slice(1).join(','))));
-    const session = `bisbound-batch-${++seq}`;
-    const stones = [player.consumables && player.consumables.mhImbueId, player.consumables && player.consumables.ohImbueId].some(i => i === STONE || i === WEIGHTSTONE);
-    const raid = raidOf(s, player, gears[0], gears.flat(), stones ? [STONE, WEIGHTSTONE] : []);
-    const baseRequest = {
-      requestId: session, type: 'SimTypeIndividual', raid, encounter: s.encounter || {},
-      simOptions: { iterations: 0, randomSeed: String(seed), saveAllValues: true, precision: { targetErrorPct: TARGET_PCT, metric: PRECISION_METRIC[kind] || PRECISION_METRIC.dps } },
-    };
+  /* ---------- WoWSims' rounds ---------- */
+  // A run of lanes in rounds, as runLanes in ui/sim/wasm/round_runner.ts (rounds.Run in sim/core/rounds/run.go) runs
+  // them: each round every lane still in runs its block, block(lane, round), the blocks go out round first on every
+  // worker, the next rounds' blocks of the lanes in now while a round still runs, and once a round's blocks are all in,
+  // decide(round, lanes, values) says which lanes leave and whether the run ends. Only decided rounds count, so the
+  // result is the one Go's own run gives, however the blocks were spread.
+  async function runLanes(job, count, rounds, tag, block, decide) {
     const W = workers.filter(wk => !wk.dead).length;
-    const opened = await ask('bulkRankingOpen', { session, workers: W, request: { requestId: session, baseRequest, candidates: specs.slice(1).map((gear, index) => ({ index, gear })) } },
-      '.proto.BulkRankingOpenRequest', '.proto.BulkRankingOpenResult', job, 0);
-    if (opened.error) throw wsError(opened.error);
-    let ended = false;
+    let live = Array.from({ length: count }, (_, i) => i), round = 0, inflight = 0, ended = false;
+    // a lane's block of a round: it runs once issued, and the round's decision waits for it either way
+    const blocks = new Map(), key = (lane, r) => lane + ':' + r;
+    const slot = (lane, r) => {
+      if (!blocks.has(key(lane, r))) {
+        let go;
+        const p = new Promise(res => { go = res; }).then(() => block(lane, r, `${tag}:${lane}`));
+        p.catch(() => {});
+        blocks.set(key(lane, r), { p, go, started: false });
+      }
+      return blocks.get(key(lane, r));
+    };
+    // as many blocks out as workers: this round's first, then the next rounds' of the lanes still in
+    const issue = () => {
+      for (let r = round; inflight < W && r < Math.min(rounds, round + 40); r++) {
+        for (const lane of live) {
+          if (inflight >= W) break;
+          const b = slot(lane, r);
+          if (b.started) continue;
+          b.started = true;
+          inflight++;
+          b.p.finally(() => {
+            inflight--;
+            if (!ended) issue();
+          }).catch(() => {});
+          b.go();
+        }
+      }
+    };
     try {
-      if (opened.lanes !== gears.length) throw new Error(`WoWSims' Batch opened ${opened.lanes} lanes for ${gears.length} gear sets.`);
-      const max = opened.maxIterations, rounds = Math.ceil(max / BLOCK);
-      // a lane's request: the base request in the lane's gear and stones, without its sim options, which each block
-      // adds (protobuf merges a message field that comes twice)
-      const plain = lane => {
-        const p = Object.assign({}, fitImbues(raid.parties[0].players[0], gears[lane]), { equipment: specs[lane] });
-        return enc('.proto.RaidSimRequest', Object.assign({}, baseRequest, { simOptions: undefined, raid: Object.assign({}, raid, { parties: [Object.assign({}, raid.parties[0], { players: [p] })] }) }));
-      };
-      // the presims (a healing model) resolve once per lane at the run's seed, when lane 0 has one, as on wowsims.com
-      const resolved = async bytes => {
-        const out = await call('resolvePresims', concat(bytes, enc('.proto.RaidSimRequest', { simOptions: { randomSeed: String(seed), saveAllValues: true } })), job);
-        if (!(out instanceof Uint8Array)) throw new Error(READ_ERROR);
-        const t = types.get('.proto.PresimResolveResult'), r = new Rd(out), num = k => t.byKey.get(k).number;
-        let request = null, error = null, has = false;
-        while (r.more()) {
-          const tag = r.varint(), n = Math.floor(tag / 8), wt = tag & 7;
-          if (n === num('request') && wt === 2) request = r.bytes().slice();
-          else if (n === num('error') && wt === 2) error = dec('.proto.ErrorOutcome', r.bytes());
-          else if (n === num('hasPresim') && wt === 0) has = r.varint() !== 0;
-          else r.skip(wt);
-        }
-        if (error) throw wsError(error);
-        return { request, has };
-      };
-      const first = await resolved(plain(0));
-      const lanes = new Map([[0, Promise.resolve(first.has && first.request ? first.request : plain(0))]]);
-      const bytesOf = lane => {
-        if (!lanes.has(lane)) lanes.set(lane, first.has ? resolved(plain(lane)).then(r => r.request || plain(lane)) : Promise.resolve(plain(lane)));
-        return lanes.get(lane);
-      };
-      const valuesOf = res => {
-        const rm = res.raidMetrics || {}, me = ((((rm.parties || [])[0] || {}).players || [])[0]) || {};
-        const d = kind === 'hps' ? rm.hps : kind === 'tps' ? me.threat : rm.dps;
-        return (d && d.allValues) || [];
-      };
-      const runBlock = async (lane, round) => {
-        const start = round * BLOCK;
-        const tail = enc('.proto.RaidSimRequest', { requestId: `${session}-${lane}-${round}`, simOptions: { iterations: Math.min(BLOCK, max - start), randomSeed: String(seed + start), saveAllValues: true } });
-        const out = await call('raidSim', concat(await bytesOf(lane), tail), job, null, `${session}:${lane}`);
-        if (!(out instanceof Uint8Array)) throw new Error(READ_ERROR);
-        const res = dec('.proto.RaidSimResult', out);
-        if (res.error) throw Object.assign(wsError(res.error), { lane });
-        return valuesOf(res);
-      };
-      let live = gears.map((_, i) => i), round = 0, inflight = 0;
-      // a lane's block of a round: it runs once issued, and the round's decision waits for it either way
-      const blocks = new Map(), key = (lane, r) => lane * 100000 + r;
-      const slot = (lane, r) => {
-        if (!blocks.has(key(lane, r))) {
-          let go;
-          const p = new Promise(res => { go = res; }).then(() => runBlock(lane, r));
-          p.catch(() => {});
-          blocks.set(key(lane, r), { p, go, started: false });
-        }
-        return blocks.get(key(lane, r));
-      };
-      // as many blocks out as workers: this round's first, then the next rounds' of the lanes still in
-      const issue = () => {
-        for (let r = round; inflight < W && r < Math.min(rounds, round + 40); r++) {
-          for (const lane of live) {
-            if (inflight >= W) break;
-            const b = slot(lane, r);
-            if (b.started) continue;
-            b.started = true;
-            inflight++;
-            b.p.finally(() => {
-              inflight--;
-              if (!ended) issue();
-            }).catch(() => {});
-            b.go();
-          }
-        }
-      };
       for (;;) {
         if (cancelled.has(job)) throw new Error('cancelled');
         issue();
@@ -724,27 +681,183 @@
         const bad = got.find(g => g.status === 'rejected'); // the first in lane order, as on wowsims.com
         if (bad) throw bad.reason;
         live.forEach(lane => blocks.delete(key(lane, round)));
-        const d = await ask('bulkRankingDecide', { session, round, blocks: live.map((lane, i) => ({ lane, values: got[i].value })) },
-          '.proto.BulkRankingDecideRequest', '.proto.BulkRankingDecideResult', job, 0);
-        if (d.error) throw wsError(d.error);
-        if (onRound) onRound(d, round, live.length);
-        if (d.end) {
-          if (!d.result) throw new Error("WoWSims' Batch ended with no result.");
-          return { result: d.result, seed };
-        }
+        const d = await decide(round, live, got.map(g => g.value));
+        if (d.end) return;
         const gone = new Set(d.leave || []);
         if (gone.size) {
-          unqueue(q => typeof q.tag === 'string' && q.tag.startsWith(session + ':') && gone.has(Number(q.tag.slice(session.length + 1))), 'left');
-          for (const k of [...blocks.keys()]) if (gone.has(Math.floor(k / 100000))) blocks.delete(k);
-          for (const lane of gone) lanes.delete(lane);
+          unqueue(q => typeof q.tag === 'string' && q.tag.startsWith(tag + ':') && gone.has(Number(q.tag.slice(tag.length + 1))), 'left');
+          for (const [k] of blocks) if (gone.has(Number(k.split(':')[0]))) blocks.delete(k);
           live = live.filter(lane => !gone.has(lane));
         }
+        if (!live.length) return;
         round++;
       }
     } finally {
       ended = true;
-      unqueue(q => typeof q.tag === 'string' && q.tag.startsWith(session + ':'), 'left');
-      call('bulkRankingClose', enc('.proto.BulkRankingCloseRequest', { session }), job, 0).catch(() => {});
+      unqueue(q => typeof q.tag === 'string' && q.tag.startsWith(tag + ':'), 'left');
+    }
+  }
+  // a request's presims (a healing model), resolved at the run's seed as on wowsims.com: the request as Go gives it back
+  async function resolvePresims(bytes, seed, job) {
+    const out = await call('resolvePresims', concat(bytes, enc('.proto.RaidSimRequest', { simOptions: { randomSeed: String(seed), saveAllValues: true } })), job);
+    if (!(out instanceof Uint8Array)) throw new Error(READ_ERROR);
+    const t = types.get('.proto.PresimResolveResult'), r = new Rd(out), num = k => t.byKey.get(k).number;
+    let request = null, error = null, has = false;
+    while (r.more()) {
+      const tag = r.varint(), n = Math.floor(tag / 8), wt = tag & 7;
+      if (n === num('request') && wt === 2) request = r.bytes().slice();
+      else if (n === num('error') && wt === 2) error = dec('.proto.ErrorOutcome', r.bytes());
+      else if (n === num('hasPresim') && wt === 0) has = r.varint() !== 0;
+      else r.skip(wt);
+    }
+    if (error) throw wsError(error);
+    return { request, has };
+  }
+  // a block's sim: the request (without sim options) and the block's own options, merged as protobuf merges a message
+  // field that comes twice
+  async function runBlock(bytes, options, job, tag) {
+    const out = await call('raidSim', concat(bytes, enc('.proto.RaidSimRequest', options)), job, null, tag);
+    if (!(out instanceof Uint8Array)) throw new Error(READ_ERROR);
+    return out;
+  }
+  const valuesOf = (res, kind) => {
+    const rm = res.raidMetrics || {}, me = ((((rm.parties || [])[0] || {}).players || [])[0]) || {};
+    const d = kind === 'hps' ? rm.hps : kind === 'tps' ? me.threat : rm.dps;
+    return (d && d.allValues) || [];
+  };
+  // a request's bytes with one more field, message bytes as they are
+  const withField = (bytes, type, k, value) => {
+    const w = new Wr();
+    w.raw(bytes);
+    w.varint(types.get(type).byKey.get(k).number * 8 + 2);
+    w.varint(value.length);
+    w.raw(value);
+    return w.done();
+  };
+
+  /* ---------- WoWSims' Simulate ---------- */
+  // Simulate's Target ± run as wowsims.com runs it on its workers (runPrecisionTargetSim in
+  // ui/sim/wasm/precision_target_sim.ts, on runSingleSim in single_sim.ts), and as Go runs it in one
+  // (runPrecisionTargetSim in sim/core/sim.go): one lane in rounds, each round decided by Go's rule (roundDecide), and
+  // each decided round's block combined by Go in a session (raidSimResultCombination). request: Simulate's request.
+  const MAX_ITERATIONS = 2 ** 31 - 1; // simMaxIterations without a Max
+  const METRIC_FIELD = { dps: 'dps', hps: 'hps', tps: 'threat' };
+  async function simulateRun(job, request, kind) {
+    const options = request.simOptions, seed = Number(options.randomSeed), field = METRIC_FIELD[kind] || 'dps';
+    const id = `bisbound-sim-${++seq}`;
+    const plain = enc('.proto.RaidSimRequest', Object.assign({}, request, { requestId: id, simOptions: undefined }));
+    const first = await resolvePresims(plain, seed, job);
+    const base = first.has && first.request ? first.request : plain;
+    const rule = { maxIterations: MAX_ITERATIONS, sim: options.precision };
+    let state, pct = 0, failed = null, closed = false;
+    const values = [];
+    // the combination session; adds go in order and none waits for the one before, as on wowsims.com
+    const combine = (msg, req, type) => call(msg, enc(type, req), job, SESSION).then(out => {
+      const r = out instanceof Uint8Array && out.length ? dec(type.replace(/Request$/, 'Result'), out) : {};
+      if (r.error) failed ||= wsError(r.error);
+      return out;
+    }, err => { failed ||= err; });
+    combine('raidSimResultCombinationOpen', { session: id }, '.proto.RaidSimResultCombinationOpenRequest');
+    try {
+      await runLanes(job, 1, Math.ceil(MAX_ITERATIONS / BLOCK), id,
+        (lane, round, tag) => runBlock(base, {
+          requestId: `${id}-${round}`,
+          simOptions: { iterations: Math.min(BLOCK, MAX_ITERATIONS - round * BLOCK), randomSeed: String(seed + round * BLOCK), saveAllValues: true,
+            debugFirstIteration: (options.debugFirstIteration && round === 0) || undefined },
+        }, job, tag).then(out => {
+          const res = dec('.proto.RaidSimResult', out);
+          if (res.error) throw wsError(res.error);
+          return { out, res };
+        }),
+        async (round, live, [b]) => {
+          if (failed) throw failed;
+          const me = (((((b.res.raidMetrics || {}).parties || [])[0] || {}).players || [])[0] || {})[field] || {};
+          const d = await ask('roundDecide', { rule, state, round, live: [0], blocks: [{ lane: 0, player: { [field]: { avg: me.avg, aggregatorData: me.aggregatorData } } }] },
+            '.proto.RoundDecideRequest', '.proto.RoundDecideResult', job, SESSION);
+          if (d.error) throw wsError(d.error);
+          state = d.state;
+          pct = Number(d.precisionError) || 0;
+          call('raidSimResultCombinationAdd', withField(enc('.proto.RaidSimResultCombinationAddRequest', { session: id }), '.proto.RaidSimResultCombinationAddRequest', 'result', b.out), job, SESSION)
+            .then(out => {
+              const r = out instanceof Uint8Array && out.length ? dec('.proto.RaidSimResultCombinationAddResult', out) : {};
+              if (r.error) failed ||= wsError(r.error);
+            }, err => { failed ||= err; });
+          values.push(...valuesOf(b.res, kind));
+          return { leave: d.leave || [], end: !!d.end };
+        });
+      const out = await call('raidSimResultCombinationClose', enc('.proto.RaidSimResultCombinationCloseRequest', { session: id }), job, SESSION);
+      closed = true;
+      if (failed) throw failed;
+      if (!(out instanceof Uint8Array)) throw new Error(READ_ERROR);
+      const res = dec('.proto.RaidSimResult', out);
+      if (res.error) throw wsError(res.error);
+      res.errorPct = pct;
+      return { res, values };
+    } finally {
+      if (!closed) call('raidSimResultCombinationClose', enc('.proto.RaidSimResultCombinationCloseRequest', { session: id, drop: true }), job, SESSION).catch(() => {});
+    }
+  }
+
+  /* ---------- WoWSims' Batch ---------- */
+  // The baseline and each candidate are the lanes of one run, ranked by WoWSims' Batch in a session: each round, every
+  // lane still in runs its block of 100 iterations at the same seeds, and the session reads their values and says which
+  // lanes leave and when it's done (runConcurrentBulkSim in ui/sim/wasm/bulk_sim/index.ts, on runLanes). gears: the
+  // baseline, then the candidates, as 17 slots.
+  async function batch(job, s, player, gears, kind, onRound) {
+    const specs = gears.map(equipment), json = specs.map(g => JSON.stringify(g));
+    // wowsims.com's seed for a Batch of gear sets it's given: its content, hashed (sim.ts, runBulkSim)
+    const seed = seedOf(hashString(hashString(json[0]) + hashString('{}') + hashString(json.slice(1).join(','))));
+    const id = `bisbound-batch-${++seq}`;
+    const stones = [player.consumables && player.consumables.mhImbueId, player.consumables && player.consumables.ohImbueId].some(i => i === STONE || i === WEIGHTSTONE);
+    const raid = raidOf(s, player, gears[0], gears.flat(), stones ? [STONE, WEIGHTSTONE] : []);
+    const baseRequest = {
+      requestId: id, type: 'SimTypeIndividual', raid, encounter: s.encounter || {},
+      simOptions: { iterations: 0, randomSeed: String(seed), saveAllValues: true, precision: { targetErrorPct: TARGET_PCT, metric: PRECISION_METRIC[kind] || PRECISION_METRIC.dps } },
+    };
+    const W = workers.filter(wk => !wk.dead).length;
+    const opened = await ask('bulkRankingOpen', { session: id, workers: W, request: { requestId: id, baseRequest, candidates: specs.slice(1).map((gear, index) => ({ index, gear })) } },
+      '.proto.BulkRankingOpenRequest', '.proto.BulkRankingOpenResult', job, SESSION);
+    if (opened.error) throw wsError(opened.error);
+    try {
+      if (opened.lanes !== gears.length) throw new Error(`WoWSims' Batch opened ${opened.lanes} lanes for ${gears.length} gear sets.`);
+      const max = opened.maxIterations;
+      // a lane's request: the base request in the lane's gear and stones, without its sim options, which each block adds
+      const plain = lane => {
+        const p = Object.assign({}, fitImbues(raid.parties[0].players[0], gears[lane]), { equipment: specs[lane] });
+        return enc('.proto.RaidSimRequest', Object.assign({}, baseRequest, { simOptions: undefined, raid: Object.assign({}, raid, { parties: [Object.assign({}, raid.parties[0], { players: [p] })] }) }));
+      };
+      // the presims resolve once per lane at the run's seed, when lane 0 has one, as on wowsims.com
+      const first = await resolvePresims(plain(0), seed, job);
+      const lanes = new Map([[0, Promise.resolve(first.has && first.request ? first.request : plain(0))]]);
+      const bytesOf = lane => {
+        if (!lanes.has(lane)) lanes.set(lane, first.has ? resolvePresims(plain(lane), seed, job).then(r => r.request || plain(lane)) : Promise.resolve(plain(lane)));
+        return lanes.get(lane);
+      };
+      let result = null;
+      await runLanes(job, gears.length, Math.ceil(max / BLOCK), id,
+        async (lane, round, tag) => {
+          const start = round * BLOCK;
+          const out = await runBlock(await bytesOf(lane), { requestId: `${id}-${lane}-${round}`, simOptions: { iterations: Math.min(BLOCK, max - start), randomSeed: String(seed + start), saveAllValues: true } }, job, tag);
+          const res = dec('.proto.RaidSimResult', out);
+          if (res.error) throw Object.assign(wsError(res.error), { lane });
+          return valuesOf(res, kind);
+        },
+        async (round, live, values) => {
+          const d = await ask('bulkRankingDecide', { session: id, round, blocks: live.map((lane, i) => ({ lane, values: values[i] })) },
+            '.proto.BulkRankingDecideRequest', '.proto.BulkRankingDecideResult', job, SESSION);
+          if (d.error) throw wsError(d.error);
+          if (onRound) onRound(d, round, live.length);
+          if (d.end) {
+            if (!d.result) throw new Error("WoWSims' Batch ended with no result.");
+            result = d.result;
+          }
+          for (const lane of d.leave || []) lanes.delete(lane);
+          return { leave: d.leave || [], end: !!d.end };
+        });
+      if (!result) throw new Error("WoWSims' Batch ended with no result.");
+      return { result, seed };
+    } finally {
+      call('bulkRankingClose', enc('.proto.BulkRankingCloseRequest', { session: id }), job, SESSION).catch(() => {});
     }
   }
 
@@ -956,13 +1069,14 @@
     post({ op: 'progress', job, stage: 'base' });
     const simulate = keys => {
       const g = gearOf(keys);
-      return call('raidSimJson', JSON.stringify({
-        requestId: 'bisbound-' + ++seq, type: 'SimTypeIndividual', raid: raidOf(s, fitImbues(player, g), g), encounter: s.encounter || {},
+      return simulateRun(job, {
+        type: 'SimTypeIndividual', raid: raidOf(s, fitImbues(player, g), g), encounter: s.encounter || {},
         simOptions: { iterations: 0, randomSeed: String(simSeed), debugFirstIteration: true, saveAllValues: true, precision: prec },
-      }), job).then(out => {
+      }, kind).then(({ res, values }) => {
         check();
-        const r = parse(out);
-        return Object.assign(metric(r, kind), { n: Number(r.iterationsDone) || 0, pct: Number(r.errorPct) || 0 });
+        const m = metric(res, kind);
+        if (!m.all.length) m.all = values;
+        return Object.assign(m, { n: Number(res.iterationsDone) || 0, pct: Number(res.errorPct) || 0 });
       });
     };
     const fB = await simulate(B);
